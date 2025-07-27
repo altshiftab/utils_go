@@ -8,13 +8,13 @@ import (
 	muxResponseError "github.com/Motmedel/utils_go/pkg/http/mux/types/response_error"
 	"github.com/Motmedel/utils_go/pkg/http/problem_detail"
 	motmedelJwt "github.com/Motmedel/utils_go/pkg/jwt"
+	motmedelJwtErrors "github.com/Motmedel/utils_go/pkg/jwt/errors"
 	"github.com/golang-jwt/jwt/v5"
 	"net/http"
 )
 
 var (
 	ErrEmptyCookieName = errors.New("empty cookie name")
-	ErrEmptySigningKey = errors.New("empty signing key")
 )
 
 type CookieRequestParser struct {
@@ -72,7 +72,7 @@ func (c *CookieRequestParser) Parse(request *http.Request) (*jwt.RegisteredClaim
 	signingKey := c.SigningKey
 	if len(signingKey) == 0 {
 		return nil, &muxResponseError.ResponseError{
-			ServerError: motmedelErrors.NewWithTrace(ErrEmptySigningKey),
+			ServerError: motmedelErrors.NewWithTrace(motmedelJwtErrors.ErrEmptySigningKey),
 		}
 	}
 
