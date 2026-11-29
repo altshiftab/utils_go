@@ -9,9 +9,15 @@ package google_api
 
 import (
 	"encoding/json/v2"
+	"errors"
 	"net/http"
 
+	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
+	altshiftHttpContext "github.com/altshiftab/utils_go/pkg/http/context"
+	altshiftHttpErrors "github.com/altshiftab/utils_go/pkg/http/errors"
+	altshiftHttpTypes "github.com/altshiftab/utils_go/pkg/http/types"
 	"github.com/altshiftab/utils_go/pkg/http/types/fetch_config/retry_config/response_checker"
+	"github.com/altshiftab/utils_go/pkg/oauth2/types/transport"
 )
 
 // The reasons a Google API refuses with 403 for having been asked too often,
@@ -30,8 +36,9 @@ type errorEnvelope struct {
 }
 
 type apiError struct {
-	Errors []*apiErrorItem `json:"errors"`
-	Status string          `json:"status"`
+	Errors  []*apiErrorItem `json:"errors"`
+	Status  string          `json:"status"`
+	Message string          `json:"message"`
 }
 
 type apiErrorItem struct {
@@ -90,8 +97,13 @@ func hasRateLimitReason(responseBody []byte) bool {
 var RetryResponseChecker = response_checker.New(
 	func(response *http.Response, responseBody []byte, err error) bool {
 		if response == nil {
-			// Nothing came back at all -- a refused connection, a timeout --
-			// which is the network's to have caused and may not happen again.
+			// A credential the token endpoint refused is refused again on
+			// every attempt. Anything else that came back with nothing at
+			// all -- a refused connection, a timeout -- is the network's to
+			// have caused, and may not happen again.
+			if IsRefusedCredential(err) {
+				return false
+			}
 			return err != nil
 		}
 
@@ -99,3 +111,77 @@ var RetryResponseChecker = response_checker.New(
 			IsRateLimited(response, responseBody)
 	},
 )
+
+// IsRefusedCredential says whether err is a request's failure to get a token
+// because the token endpoint refused the credential (a refresh token revoked or
+// awaiting reauthentication, a key disabled), rather than because it could not
+// be reached or was overloaded. Asking again does not help.
+func IsRefusedCredential(err error) bool {
+	tokenError, ok := errors.AsType[*transport.TokenError](err)
+	if !ok {
+		return false
+	}
+
+	statusError, ok := errors.AsType[*altshiftHttpErrors.Non2xxStatusCodeError](tokenError)
+	if !ok {
+		return false
+	}
+
+	code := statusError.StatusCode
+	return code >= http.StatusBadRequest && code < http.StatusInternalServerError && code != http.StatusTooManyRequests
+}
+
+// ErrorMessage returns the message a Google API gave for refusing a request
+// ("Requested voice not found.", "This request contains sentences that are too
+// long."), or "" when err carries none. A fetch's error says only that the
+// status was not 2xx; the reason is in the response body, which the error
+// carries in its HTTP context.
+func ErrorMessage(err error) string {
+	for _, extendedError := range extendedErrors(err) {
+		contextPointer := extendedError.Context
+		if contextPointer == nil || *contextPointer == nil {
+			continue
+		}
+
+		httpContext, ok := (*contextPointer).Value(altshiftHttpContext.HttpContextContextKey).(*altshiftHttpTypes.HttpContext)
+		if !ok || httpContext == nil || len(httpContext.ResponseBody) == 0 {
+			continue
+		}
+
+		var envelope errorEnvelope
+		if err := json.Unmarshal(httpContext.ResponseBody, &envelope); err != nil || envelope.Error == nil {
+			continue
+		}
+		if message := envelope.Error.Message; message != "" {
+			return message
+		}
+	}
+
+	return ""
+}
+
+// extendedErrors returns every *altshiftErrors.ExtendedError in err's tree, outermost first.
+func extendedErrors(err error) []*altshiftErrors.ExtendedError {
+	var found []*altshiftErrors.ExtendedError
+	pending := []error{err}
+	for len(pending) > 0 {
+		current := pending[0]
+		pending = pending[1:]
+		if current == nil {
+			continue
+		}
+
+		if extendedError, ok := current.(*altshiftErrors.ExtendedError); ok { //nolint:errorlint // Walking the tree by hand: each node is looked at as it is.
+			found = append(found, extendedError)
+		}
+
+		switch unwrapper := current.(type) { //nolint:errorlint // Walking the tree by hand, one level at a time.
+		case interface{ Unwrap() error }:
+			pending = append(pending, unwrapper.Unwrap())
+		case interface{ Unwrap() []error }:
+			pending = append(pending, unwrapper.Unwrap()...)
+		}
+	}
+
+	return found
+}
