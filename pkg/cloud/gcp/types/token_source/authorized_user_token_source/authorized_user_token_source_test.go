@@ -210,3 +210,33 @@ func TestToken_EmptyBody(t *testing.T) {
 		t.Errorf("Field = %q, want %q", ne.Field, "token response")
 	}
 }
+
+func TestHeader(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name         string
+		quotaProject string
+		expected     string
+	}{
+		{name: "no quota project", quotaProject: "", expected: ""},
+		{name: "a quota project", quotaProject: "example-project", expected: "example-project"},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			file := testCredentialsFile()
+			file.QuotaProjectID = testCase.quotaProject
+			source, err := NewFromCredentialsFile(context.Background(), "https://oauth2.example.test/token", file)
+			if err != nil {
+				t.Fatalf("NewFromCredentialsFile: %v", err)
+			}
+
+			if got := source.Header().Get("X-Goog-User-Project"); got != testCase.expected {
+				t.Errorf("x-goog-user-project = %q, want %q", got, testCase.expected)
+			}
+		})
+	}
+}

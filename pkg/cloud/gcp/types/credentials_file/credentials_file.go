@@ -1,5 +1,7 @@
 package credentials_file
 
+import "net/http"
+
 type ServiceAccountImpersonationInfo struct {
 	TokenLifetimeSeconds int `json:"token_lifetime_seconds"`
 }
@@ -39,4 +41,15 @@ type File struct {
 
 	// Service account impersonation
 	SourceCredentials *File `json:"source_credentials"`
+}
+
+// QuotaProjectHeader is the header that bills a request to the file's quota project, as Google's own client libraries
+// send it, or nil when the file names none. A user credential without it is billed to the Cloud SDK's shared project,
+// whose quota is everyone's, and some APIs (Text-to-Speech among them) refuse it outright.
+func (file *File) QuotaProjectHeader() http.Header {
+	if file == nil || file.QuotaProjectID == "" {
+		return nil
+	}
+
+	return http.Header{"X-Goog-User-Project": []string{file.QuotaProjectID}}
 }

@@ -2,6 +2,8 @@ package token_source
 
 import (
 	"errors"
+	"net/http"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -192,5 +194,45 @@ func TestReusableConcurrentAccess(t *testing.T) {
 	// the very first fetch may race, but the count stays small and bounded.
 	if got := fake.callCount(); got < 1 {
 		t.Errorf("underlying source calls = %d, want at least 1", got)
+	}
+}
+
+// fakeHeaderSource is an in-test HeaderSource.
+type fakeHeaderSource struct {
+	fakeTokenSource
+	header http.Header
+}
+
+func (f *fakeHeaderSource) Header() http.Header {
+	return f.header
+}
+
+func TestReusableHeader(t *testing.T) {
+	t.Parallel()
+
+	header := http.Header{"X-Goog-User-Project": []string{"example-project"}}
+
+	testCases := []struct {
+		name     string
+		source   TokenSource
+		expected http.Header
+	}{
+		{name: "a source with headers", source: &fakeHeaderSource{header: header}, expected: header},
+		{name: "a source without headers", source: &fakeTokenSource{}, expected: nil},
+		{name: "no source", source: nil, expected: nil},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			reusable, ok := NewReusable(nil, testCase.source).(*ReusableTokenSource)
+			if !ok {
+				t.Fatal("NewReusable did not return a *ReusableTokenSource")
+			}
+			if got := reusable.Header(); !reflect.DeepEqual(got, testCase.expected) {
+				t.Errorf("Header() = %v, want %v", got, testCase.expected)
+			}
+		})
 	}
 }

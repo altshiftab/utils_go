@@ -65,6 +65,12 @@ func (ts *TokenSource) CredentialsFile() *credentials_file.File {
 	return ts.credentialsFile
 }
 
+// Header asks for the requests the source authenticates to be billed to the credentials file's quota project, when it
+// names one; transport.Transport sends it.
+func (ts *TokenSource) Header() http.Header {
+	return ts.credentialsFile.QuotaProjectHeader()
+}
+
 func NewFromCredentialsFile(
 	ctx context.Context,
 	tokenUrl string,

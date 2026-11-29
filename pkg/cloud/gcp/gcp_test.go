@@ -19,10 +19,12 @@ import (
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/gcp_config"
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/types/credentials_file"
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/types/token_response"
+	gcpTokenSource "github.com/altshiftab/utils_go/pkg/cloud/gcp/types/token_source"
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/types/token_source/authorized_user_token_source"
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/types/token_source/metadata_token_source"
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/types/token_source/service_account_token_source"
 	"github.com/altshiftab/utils_go/pkg/http/types/fetch_config"
+	oauth2TokenSource "github.com/altshiftab/utils_go/pkg/oauth2/types/token_source"
 )
 
 func testMetadataServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, *url.URL) {
@@ -487,6 +489,59 @@ func TestCredentialsFileTokenSource_AuthorizedUser(t *testing.T) {
 	}
 	if tok.AccessToken != "ya29.creds" { //nolint:gosec // G101: fake OAuth token in test
 		t.Errorf("expected 'ya29.creds', got %q", tok.AccessToken)
+	}
+}
+
+// TestCredentialsFileTokenSource_QuotaProject checks that what FindDefaultCredentials makes of a credentials file
+// still asks for the file's quota project, through the reusable source it wraps the file's source in.
+func TestCredentialsFileTokenSource_QuotaProject(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name         string
+		quotaProject string
+		expected     string
+	}{
+		{name: "no quota project", quotaProject: "", expected: ""},
+		{name: "a quota project", quotaProject: "example-project", expected: "example-project"},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			creds := credentials_file.File{
+				Type:           credentialTypeAuthorizedUser,
+				ClientID:       "client-id",
+				ClientSecret:   "client-secret",
+				RefreshToken:   "refresh-token",
+				QuotaProjectID: testCase.quotaProject,
+			}
+			data, _ := json.Marshal(creds) //nolint:gosec // test fixture
+
+			client := NewClientWithUrls(defaultMetadataBaseUrl, "https://oauth2.example.test/token")
+			ts, err := client.credentialsFileTokenSource(context.Background(), data, nil)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			headerSource, ok := ts.(oauth2TokenSource.HeaderSource)
+			if !ok {
+				t.Fatal("the token source is not a HeaderSource")
+			}
+			if got := headerSource.Header().Get("X-Goog-User-Project"); got != testCase.expected {
+				t.Errorf("x-goog-user-project = %q, want %q", got, testCase.expected)
+			}
+
+			// What intil_sbom_scanner and vvvp_github_app reach the credentials file through.
+			reusable, ok := ts.(*oauth2TokenSource.ReusableTokenSource)
+			if !ok {
+				t.Fatal("the token source is not a *ReusableTokenSource")
+			}
+			if _, ok := reusable.TokenSource.(gcpTokenSource.TokenSourceWithCredentialsFile); !ok {
+				t.Error("the reused source no longer gives its credentials file")
+			}
+		})
 	}
 }
 
