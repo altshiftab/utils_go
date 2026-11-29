@@ -156,3 +156,82 @@ func TestRoundTripNilBaseUsesDefaultTransport(t *testing.T) {
 		t.Errorf("server saw Authorization = %q, want %q", gotAuth, "Bearer server-tok")
 	}
 }
+
+// fakeHeaderSource is an in-test TokenSource that also asks for headers.
+type fakeHeaderSource struct {
+	fakeSource
+	header http.Header
+}
+
+func (f *fakeHeaderSource) Header() http.Header {
+	return f.header
+}
+
+func TestRoundTripSendsSourceHeaders(t *testing.T) {
+	t.Parallel()
+
+	tok := &oauth2Token.Token{AccessToken: "abc123", TokenType: "Bearer"}
+	quotaHeader := http.Header{"X-Goog-User-Project": []string{"example-project"}}
+
+	testCases := []struct {
+		name          string
+		source        token_source.TokenSource
+		callerProject string
+		expected      string
+	}{
+		{name: "a source with headers", source: &fakeHeaderSource{fakeSource: fakeSource{tok: tok}, header: quotaHeader}, expected: "example-project"},
+		{
+			name:     "a header named in another case",
+			source:   &fakeHeaderSource{fakeSource: fakeSource{tok: tok}, header: http.Header{"x-goog-user-project": []string{"example-project"}}},
+			expected: "example-project",
+		},
+		{
+			name:     "a reusable source passes them on",
+			source:   token_source.NewReusable(nil, &fakeHeaderSource{fakeSource: fakeSource{tok: tok}, header: quotaHeader}),
+			expected: "example-project",
+		},
+		{
+			name:          "the caller's own header stays",
+			source:        &fakeHeaderSource{fakeSource: fakeSource{tok: tok}, header: quotaHeader},
+			callerProject: "caller-project",
+			expected:      "caller-project",
+		},
+		{name: "a source without headers", source: &fakeSource{tok: tok}, expected: ""},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			capture := &captureRoundTripper{}
+			tr := &Transport{Source: testCase.source, Base: capture}
+
+			req := newRequest(t, "https://example.test/resource")
+			if testCase.callerProject != "" {
+				req.Header.Set("X-Goog-User-Project", testCase.callerProject)
+			}
+
+			resp, err := tr.RoundTrip(req)
+			if err != nil {
+				t.Fatalf("RoundTrip error = %v", err)
+			}
+			defer resp.Body.Close()
+
+			if capture.got == nil {
+				t.Fatal("base round tripper did not receive a request")
+			}
+			if got := capture.got.Header.Values("X-Goog-User-Project"); len(got) > 1 {
+				t.Errorf("x-goog-user-project sent %d times: %v", len(got), got)
+			}
+			if got := capture.got.Header.Get("X-Goog-User-Project"); got != testCase.expected {
+				t.Errorf("x-goog-user-project = %q, want %q", got, testCase.expected)
+			}
+			if got := capture.got.Header.Get("Authorization"); got != "Bearer abc123" {
+				t.Errorf("Authorization = %q, want %q", got, "Bearer abc123")
+			}
+			if testCase.callerProject == "" && req.Header.Get("X-Goog-User-Project") != "" {
+				t.Error("the original request was given the header")
+			}
+		})
+	}
+}

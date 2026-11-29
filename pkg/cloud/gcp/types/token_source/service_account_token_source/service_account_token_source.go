@@ -145,6 +145,12 @@ func (s *TokenSource) CredentialsFile() *credentials_file.File {
 	return s.credentialsFile
 }
 
+// Header asks for the requests the source authenticates to be billed to the credentials file's quota project, when it
+// names one; transport.Transport sends it.
+func (s *TokenSource) Header() http.Header {
+	return s.credentialsFile.QuotaProjectHeader()
+}
+
 func (s *TokenSource) Signer() crypto.Signer {
 	return s.privateKey
 }

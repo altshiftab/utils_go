@@ -3,12 +3,14 @@ package transport
 import (
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/altshiftab/utils_go/pkg/oauth2/types/token_source"
 )
 
 // Transport is an http.RoundTripper that makes OAuth2-authenticated requests.
-// It obtains a token from Source before each request and sets the Authorization header.
+// It obtains a token from Source before each request and sets the Authorization header, and, when Source is a
+// token_source.HeaderSource, the headers it asks for that the request does not already set.
 type Transport struct {
 	// Source supplies tokens for authenticating requests.
 	Source token_source.TokenSource
@@ -25,6 +27,16 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	req2 := req.Clone(req.Context())
 	tok.SetAuthHeader(req2)
+
+	if headerSource, ok := t.Source.(token_source.HeaderSource); ok {
+		for name, values := range headerSource.Header() {
+			// A header the caller set itself is the caller's choice, and stays.
+			name = http.CanonicalHeaderKey(name)
+			if _, set := req2.Header[name]; !set {
+				req2.Header[name] = slices.Clone(values)
+			}
+		}
+	}
 
 	base := t.Base
 	if base == nil {

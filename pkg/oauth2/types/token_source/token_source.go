@@ -1,6 +1,7 @@
 package token_source
 
 import (
+	"net/http"
 	"sync"
 
 	oauth2Token "github.com/altshiftab/utils_go/pkg/oauth2/types/token"
@@ -8,6 +9,12 @@ import (
 
 type TokenSource interface {
 	Token() (*oauth2Token.Token, error)
+}
+
+// HeaderSource is a TokenSource whose credentials ask for headers of their own on every request they authenticate, as
+// a Google credentials file naming a quota project asks for x-goog-user-project. transport.Transport sends them.
+type HeaderSource interface {
+	Header() http.Header
 }
 
 type StaticTokenSource struct {
@@ -44,6 +51,15 @@ func (s *ReusableTokenSource) Token() (*oauth2Token.Token, error) {
 
 	s.token = t
 	return t, nil
+}
+
+// Header passes on the headers of the source it reuses tokens from, so that wrapping a source in it loses none of them.
+func (s *ReusableTokenSource) Header() http.Header {
+	if headerSource, ok := s.TokenSource.(HeaderSource); ok {
+		return headerSource.Header()
+	}
+
+	return nil
 }
 
 // NewReusable returns a TokenSource that caches the token from src
