@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/text_to_speech/text_to_speech_config"
@@ -54,6 +55,8 @@ func TestSynthesizeSpeech(t *testing.T) {
 		response string
 		expected []byte
 		wantErr  bool
+		// wantMessage is what the error must say.
+		wantMessage string
 	}{
 		{
 			name:     "audio",
@@ -69,6 +72,8 @@ func TestSynthesizeSpeech(t *testing.T) {
 			status:   http.StatusBadRequest,
 			response: `{"error":{"code":400,"message":"This request contains sentences that are too long.","status":"INVALID_ARGUMENT"}}`,
 			wantErr:  true,
+			// Google's reason, which the status alone does not give.
+			wantMessage: "This request contains sentences that are too long.",
 		},
 	}
 
@@ -95,6 +100,9 @@ func TestSynthesizeSpeech(t *testing.T) {
 			got, err := client.SynthesizeSpeech(context.Background(), textRequest("Hello."))
 			if (err != nil) != testCase.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, testCase.wantErr)
+			}
+			if testCase.wantMessage != "" && !strings.Contains(err.Error(), testCase.wantMessage) {
+				t.Errorf("err = %q, want it to say %q", err, testCase.wantMessage)
 			}
 			if string(got) != string(testCase.expected) {
 				t.Errorf("audio = %q, want %q", got, testCase.expected)

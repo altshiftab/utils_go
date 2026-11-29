@@ -12,7 +12,9 @@ type TokenSource interface {
 }
 
 // HeaderSource is a TokenSource whose credentials ask for headers of their own on every request they authenticate, as
-// a Google credentials file naming a quota project asks for x-goog-user-project. transport.Transport sends them.
+// a Google credentials file naming a quota project asks for x-goog-user-project. transport.Transport sends them, unless
+// the request sets the header itself. A caller that wants none of them gives the Transport the source wrapped in a type
+// of its own that has no Header method, such as struct{ token_source.TokenSource }{source}.
 type HeaderSource interface {
 	Header() http.Header
 }

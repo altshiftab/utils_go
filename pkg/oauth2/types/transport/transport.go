@@ -1,12 +1,29 @@
 package transport
 
 import (
-	"fmt"
 	"net/http"
 	"slices"
 
 	"github.com/altshiftab/utils_go/pkg/oauth2/types/token_source"
 )
+
+// TokenError is a request's failure to get a token from its Source, before anything was sent. It lets a retry policy
+// tell a credential that was refused -- a refresh token revoked, or awaiting reauthentication -- which every attempt
+// will meet alike, from a network that failed once.
+type TokenError struct {
+	Err error
+}
+
+func (e *TokenError) Error() string {
+	if e.Err == nil {
+		return "token"
+	}
+	return "token: " + e.Err.Error()
+}
+
+func (e *TokenError) Unwrap() error {
+	return e.Err
+}
 
 // Transport is an http.RoundTripper that makes OAuth2-authenticated requests.
 // It obtains a token from Source before each request and sets the Authorization header, and, when Source is a
@@ -22,7 +39,7 @@ type Transport struct {
 func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	tok, err := t.Source.Token()
 	if err != nil {
-		return nil, fmt.Errorf("token: %w", err)
+		return nil, &TokenError{Err: err}
 	}
 
 	req2 := req.Clone(req.Context())

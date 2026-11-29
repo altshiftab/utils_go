@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/text_to_speech/text_to_speech_config"
+	"github.com/altshiftab/utils_go/pkg/cloud/google_api"
 	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
 	"github.com/altshiftab/utils_go/pkg/errors/types/empty_error"
 	"github.com/altshiftab/utils_go/pkg/errors/types/nil_error"
@@ -155,6 +156,11 @@ func (c *Client) SynthesizeSpeech(ctx context.Context, request *SynthesizeSpeech
 	options = append(append(slices.Clip(c.config.FetchOptions), options...), fetch_config.WithMethod(http.MethodPost))
 	_, response, err := altshiftHttpUtils.FetchJsonWithBody[*synthesizeSpeechResponse](ctx, urlString, request, options...)
 	if err != nil {
+		// The error says only that the status was not 2xx; why (a voice that does not exist, a sentence too long) is
+		// in the body, and is what the caller needs to see.
+		if message := google_api.ErrorMessage(err); message != "" {
+			return nil, altshiftErrors.New(fmt.Errorf("fetch json with body: %s: %w", message, err), urlString)
+		}
 		return nil, altshiftErrors.New(fmt.Errorf("fetch json with body: %w", err), urlString)
 	}
 	if response == nil {

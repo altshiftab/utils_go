@@ -121,6 +121,15 @@ func TestRoundTripTokenError(t *testing.T) {
 	if !errors.Is(rtErr, errNoToken) {
 		t.Errorf("error = %v, want to wrap %v", rtErr, errNoToken)
 	}
+	if rtErr == nil {
+		t.Fatal("error = nil, want one")
+	}
+	if _, ok := errors.AsType[*TokenError](rtErr); !ok {
+		t.Errorf("error = %T, want a *TokenError", rtErr)
+	}
+	if got, want := rtErr.Error(), "token: no token"; got != want {
+		t.Errorf("error text = %q, want %q", got, want)
+	}
 }
 
 func TestRoundTripNilBaseUsesDefaultTransport(t *testing.T) {
