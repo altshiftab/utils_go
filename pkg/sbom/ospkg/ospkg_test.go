@@ -91,7 +91,7 @@ T:Alpine base dir structure and init scripts
 U:https://gitlab.alpinelinux.org/alpine/aports/-/tree/master/main/alpine-baselayout
 L:GPL-2.0-only
 o:alpine-baselayout
-m:Natanael Copa <ncopa@alpinelinux.org>
+m:Package Maintainer <maintainer@example.org>
 t:1774381254
 c:60a7585bbab2fa0f762504eb617dbca90216e31f
 D:alpine-baselayout-data=3.7.2-r1 /bin/sh
@@ -110,7 +110,7 @@ T:EXternal ssl_client for busybox wget
 U:https://busybox.net/
 L:GPL-2.0-only
 o:busybox
-m:Sören Tempel <soeren+alpine@soeren-tempel.net>
+m:Package Maintainer <maintainer+alpine@example.org>
 t:1774381254
 c:abc
 D:so:libc.musl-x86_64.so.1 so:libcrypto.so.3 so:libssl.so.3
@@ -197,7 +197,7 @@ Status: install ok installed
 Priority: required
 Section: utils
 Installed-Size: 401
-Maintainer: Chris Hofstaedtler <zeha@debian.org>
+Maintainer: Package Maintainer <maintainer@example.org>
 Architecture: amd64
 Multi-Arch: foreign
 Source: util-linux (2.41-5)
@@ -258,7 +258,7 @@ func TestParseDpkgStatus(t *testing.T) {
 		},
 		{
 			name: "distroless status.d entry without status",
-			data: "Package: base-files\nVersion: 13.8\nArchitecture: amd64\nMaintainer: Santiago Vila <sanvila@debian.org>\nDescription: Debian base system miscellaneous files\n",
+			data: "Package: base-files\nVersion: 13.8\nArchitecture: amd64\nMaintainer: Package Maintainer <maintainer@example.org>\nDescription: Debian base system miscellaneous files\n",
 			expected: []*DpkgPackage{
 				{Name: "base-files", Version: "13.8", Architecture: "amd64"},
 			},

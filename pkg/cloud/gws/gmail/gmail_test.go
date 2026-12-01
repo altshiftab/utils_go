@@ -415,7 +415,7 @@ func TestCreateSendAs_EmptyUserId(t *testing.T) {
 	t.Parallel()
 
 	client := NewClient()
-	_, err := client.CreateSendAs(context.Background(), "", &send_as.SendAs{SendAsEmail: "a@b.com"})
+	_, err := client.CreateSendAs(context.Background(), "", &send_as.SendAs{SendAsEmail: "a@example.com"})
 	if err == nil {
 		t.Fatal("expected error for empty user id")
 	}
@@ -440,7 +440,7 @@ func TestCreateSendAs_CancelledContext(t *testing.T) {
 	client := NewClient()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := client.CreateSendAs(ctx, "me", &send_as.SendAs{SendAsEmail: "a@b.com"})
+	_, err := client.CreateSendAs(ctx, "me", &send_as.SendAs{SendAsEmail: "a@example.com"})
 	if err == nil {
 		t.Fatal("expected error for cancelled context")
 	}
@@ -550,7 +550,7 @@ func TestGetSendAs_EmptyUserId(t *testing.T) {
 	t.Parallel()
 
 	client := NewClient()
-	_, err := client.GetSendAs(context.Background(), "", "a@b.com")
+	_, err := client.GetSendAs(context.Background(), "", "a@example.com")
 	if err == nil {
 		t.Fatal("expected error for empty user id")
 	}
@@ -616,7 +616,7 @@ func TestUpdateSendAs_NilSendAs(t *testing.T) {
 	t.Parallel()
 
 	client := NewClient()
-	result, err := client.UpdateSendAs(context.Background(), "me", "a@b.com", nil)
+	result, err := client.UpdateSendAs(context.Background(), "me", "a@example.com", nil)
 	if err == nil {
 		t.Fatal("expected an error for nil input")
 	}
@@ -648,7 +648,7 @@ func TestDeleteSendAs_EmptyUserId(t *testing.T) {
 	t.Parallel()
 
 	client := NewClient()
-	err := client.DeleteSendAs(context.Background(), "", "a@b.com")
+	err := client.DeleteSendAs(context.Background(), "", "a@example.com")
 	if err == nil {
 		t.Fatal("expected error for empty user id")
 	}
@@ -1503,7 +1503,7 @@ func TestGetProfile(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		if _, err := w.Write([]byte(
-			`{"emailAddress":"pool.one@gmail.com","messagesTotal":1204,"threadsTotal":900,"historyId":"987654"}`,
+			`{"emailAddress":"pool.one@example.com","messagesTotal":1204,"threadsTotal":900,"historyId":"987654"}`,
 		)); err != nil {
 			t.Errorf("write: %v", err)
 		}
@@ -1520,7 +1520,7 @@ func TestGetProfile(t *testing.T) {
 	if got.HistoryId != "987654" {
 		t.Errorf("history id = %q, want 987654", got.HistoryId)
 	}
-	if got.EmailAddress != "pool.one@gmail.com" || got.MessagesTotal != 1204 {
+	if got.EmailAddress != "pool.one@example.com" || got.MessagesTotal != 1204 {
 		t.Errorf("unexpected profile: %+v", got)
 	}
 }

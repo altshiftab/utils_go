@@ -103,11 +103,11 @@ func TestParseDmarcRecord(t *testing.T) {
 		},
 		{
 			name: "none with rf multi keywords, fo mix, and spaced rua list",
-			args: args{data: []byte("v=DMARC1;rf=afrf:iodef:custom;fo=1:s;p=none;rua=mailto:a@ex.com ,mailto:b@ex.com")},
+			args: args{data: []byte("v=DMARC1;rf=afrf:iodef:custom;fo=1:s;p=none;rua=mailto:a@example.com ,mailto:b@example.com")},
 			want: &Record{
-				Raw: "v=DMARC1;rf=afrf:iodef:custom;fo=1:s;p=none;rua=mailto:a@ex.com ,mailto:b@ex.com",
+				Raw: "v=DMARC1;rf=afrf:iodef:custom;fo=1:s;p=none;rua=mailto:a@example.com ,mailto:b@example.com",
 				P:   "none",
-				Rua: "mailto:a@ex.com ,mailto:b@ex.com",
+				Rua: "mailto:a@example.com ,mailto:b@example.com",
 				Fo:  "1:s",
 				Rf:  "afrf:iodef:custom",
 			},

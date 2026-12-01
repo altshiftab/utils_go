@@ -156,7 +156,7 @@ func TestAllowedAccounts(t *testing.T) {
 			// rather than admitting it for want of a claim to check.
 			name:          "a personal account with no hosted domain",
 			hostedDomains: []string{"example.com"},
-			claimEmail:    "someone@gmail.com",
+			claimEmail:    "someone@example.com",
 			noHd:          true,
 		},
 	}
