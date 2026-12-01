@@ -259,6 +259,8 @@ func FuzzDecode(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, data []byte) {
+		// Clip the capacity, so a read past the end panics instead of reading the fuzzer's spare bytes.
+		data = data[:len(data):len(data)]
 		value, err := Decode(data)
 		if err != nil {
 			if _, noCopyErr := DecodeNoCopy(data); noCopyErr == nil {
