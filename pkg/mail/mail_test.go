@@ -12,7 +12,7 @@ func TestValidateAddress_Valid(t *testing.T) {
 
 	valid := []string{
 		"foo@example.com",
-		"foo.bar@example.co.uk",
+		"foo.bar@mail.example.com",
 		"a+b@example.com",
 	}
 
@@ -60,7 +60,7 @@ func TestValidateAddress_Malformed(t *testing.T) {
 
 func TestValidateAddress_RejectsNamedAddress(t *testing.T) {
 	t.Parallel()
-	// Addresses with names like "Name <foo@bar.com>" should be rejected
+	// Addresses with names like "Name <foo@example.com>" should be rejected
 	// because ValidateAddress requires the parsed Address.Name to be empty.
 	if err := ValidateAddress("Name <foo@example.com>"); err == nil {
 		t.Fatal("expected error for named address")

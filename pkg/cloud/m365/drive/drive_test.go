@@ -121,9 +121,9 @@ func TestRequestUris(t *testing.T) {
 		},
 		{
 			name:    "get user drive",
-			call:    func(c *Client) error { _, err := c.GetUserDrive(context.Background(), "anna@contoso.se"); return err },
+			call:    func(c *Client) error { _, err := c.GetUserDrive(context.Background(), "anna@example.com"); return err },
 			method:  http.MethodGet,
-			wantUri: "/v1.0/users/anna@contoso.se/drive",
+			wantUri: "/v1.0/users/anna@example.com/drive",
 		},
 		{
 			name: "get site drive",
