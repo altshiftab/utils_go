@@ -367,6 +367,8 @@ func FuzzOpen(f *testing.F) {
 		}
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
+		// Clip the capacity, so a read past the end panics instead of reading the fuzzer's spare bytes.
+		data = data[:len(data):len(data)]
 		file, err := Open(data)
 		if err != nil {
 			return

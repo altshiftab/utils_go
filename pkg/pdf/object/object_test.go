@@ -242,6 +242,8 @@ func FuzzParse(f *testing.F) {
 		f.Add([]byte(seed))
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
+		// Clip the capacity, so a read past the end panics instead of reading the fuzzer's spare bytes.
+		data = data[:len(data):len(data)]
 		value, used, err := Parse(data)
 		if err != nil {
 			return
@@ -270,6 +272,8 @@ func FuzzParseIndirect(f *testing.F) {
 		f.Add([]byte(seed))
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
+		// Clip the capacity, so a read past the end panics instead of reading the fuzzer's spare bytes.
+		data = data[:len(data):len(data)]
 		_, _ = ParseIndirect(data, 0, nil)
 	})
 }

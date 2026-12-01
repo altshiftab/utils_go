@@ -499,6 +499,8 @@ func FuzzAppend(f *testing.F) {
 	f.Add(appendix)
 	f.Add(taggedAppendix())
 	f.Fuzz(func(t *testing.T, data []byte) {
+		// Clip the capacity, so a read past the end panics instead of reading the fuzzer's spare bytes.
+		data = data[:len(data):len(data)]
 		if combined, err := Append(document, data); err == nil {
 			if !bytes.HasPrefix(combined, document) {
 				t.Fatal("the document's bytes are not a prefix")
