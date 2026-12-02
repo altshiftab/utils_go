@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	altshiftContext "github.com/altshiftab/utils_go/pkg/context"
 	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
 )
 
@@ -205,32 +206,32 @@ var nullId = jsontext.Value("null")
 func (s *Server) Handle(ctx context.Context, header http.Header, body []byte) *Reply {
 	if origin := header.Get("Origin"); origin != "" && !slices.Contains(s.AllowedOrigins, origin) {
 		slog.WarnContext(ctx, "An MCP request from an origin not allowed was refused.", slog.String("origin", origin))
-		return s.reply(nullId, nil, fail(http.StatusForbidden, CodeInvalidRequest, "The origin is not allowed."))
+		return s.reply(ctx, nullId, nil, fail(http.StatusForbidden, CodeInvalidRequest, "The origin is not allowed."))
 	}
 
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) != 0 && trimmed[0] == '[' {
-		return s.reply(nullId, nil, fail(http.StatusBadRequest, CodeInvalidRequest, "Batches are not supported."))
+		return s.reply(ctx, nullId, nil, fail(http.StatusBadRequest, CodeInvalidRequest, "Batches are not supported."))
 	}
 	var incoming message
 	if err := json.Unmarshal(trimmed, &incoming); err != nil {
-		return s.reply(nullId, nil, fail(http.StatusBadRequest, CodeParseError, "The body is not a JSON-RPC message."))
+		return s.reply(ctx, nullId, nil, fail(http.StatusBadRequest, CodeParseError, "The body is not a JSON-RPC message."))
 	}
 	if incoming.JsonRpc != "2.0" {
-		return s.reply(nullId, nil, fail(http.StatusBadRequest, CodeInvalidRequest, "The message is not JSON-RPC 2.0."))
+		return s.reply(ctx, nullId, nil, fail(http.StatusBadRequest, CodeInvalidRequest, "The message is not JSON-RPC 2.0."))
 	}
 
 	// A notification, or a client's response to a request this server never makes: taken, and
 	// nothing to answer.
 	if len(incoming.Id) == 0 {
 		if incoming.Method == "" && len(incoming.Result) == 0 && len(incoming.Error) == 0 {
-			return s.reply(nullId, nil, fail(http.StatusBadRequest, CodeInvalidRequest, "The message is neither a request nor a notification."))
+			return s.reply(ctx, nullId, nil, fail(http.StatusBadRequest, CodeInvalidRequest, "The message is neither a request nor a notification."))
 		}
 		return &Reply{Status: http.StatusAccepted}
 	}
 	id := incoming.Id
 	if kind := id.Kind(); kind != '"' && kind != '0' {
-		return s.reply(nullId, nil, fail(http.StatusBadRequest, CodeInvalidRequest, "The id is neither a string nor a number."))
+		return s.reply(ctx, nullId, nil, fail(http.StatusBadRequest, CodeInvalidRequest, "The id is neither a string nor a number."))
 	}
 	if incoming.Method == "" {
 		return &Reply{Status: http.StatusAccepted}
@@ -239,7 +240,7 @@ func (s *Server) Handle(ctx context.Context, header http.Header, body []byte) *R
 	var parsed params
 	if len(incoming.Params) != 0 {
 		if err := json.Unmarshal(incoming.Params, &parsed); err != nil {
-			return s.reply(id, nil, fail(http.StatusBadRequest, CodeInvalidParams, "The params are not an object of the expected shape."))
+			return s.reply(ctx, id, nil, fail(http.StatusBadRequest, CodeInvalidParams, "The params are not an object of the expected shape."))
 		}
 	}
 
@@ -255,7 +256,7 @@ func (s *Server) Handle(ctx context.Context, header http.Header, body []byte) *R
 	} else {
 		result, failed = s.legacy(ctx, header, incoming.Method, &parsed)
 	}
-	reply := s.reply(id, result, failed)
+	reply := s.reply(ctx, id, result, failed)
 	reply.Method = incoming.Method
 	if incoming.Method == methodToolsCall {
 		reply.Tool = parsed.Name
@@ -397,8 +398,11 @@ func (s *Server) call(ctx context.Context, parsed *params) (map[string]any, *fai
 		}, nil
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "An MCP tool failed.",
-			slog.String("tool", tool.Name), slog.Any("error", altshiftErrors.New(fmt.Errorf("tool call: %w", err))))
+		slog.ErrorContext(
+			altshiftContext.WithError(ctx, altshiftErrors.New(fmt.Errorf("tool call: %w", err))),
+			"An MCP tool failed.",
+			slog.String("tool", tool.Name),
+		)
 		return nil, fail(http.StatusOK, CodeInternalError, "The tool failed.")
 	}
 
@@ -412,8 +416,11 @@ func (s *Server) call(ctx context.Context, parsed *params) (map[string]any, *fai
 	// The structured content, and the same as text for a client that reads only that.
 	text, err := json.Marshal(structured, json.Deterministic(true))
 	if err != nil {
-		slog.ErrorContext(ctx, "An MCP tool's result could not be marshalled.",
-			slog.String("tool", tool.Name), slog.Any("error", altshiftErrors.NewWithTrace(fmt.Errorf("json marshal: %w", err))))
+		slog.ErrorContext(
+			altshiftContext.WithError(ctx, altshiftErrors.NewWithTrace(fmt.Errorf("json marshal: %w", err))),
+			"An MCP tool's result could not be marshalled.",
+			slog.String("tool", tool.Name),
+		)
 		return nil, fail(http.StatusOK, CodeInternalError, "The tool failed.")
 	}
 	content := make([]any, 0, 1+len(blocks))
@@ -453,7 +460,7 @@ func checkHeader(header http.Header, name string, want string) *failure {
 	return nil
 }
 
-func (s *Server) reply(id jsontext.Value, result any, failed *failure) *Reply {
+func (s *Server) reply(ctx context.Context, id jsontext.Value, result any, failed *failure) *Reply {
 	status := http.StatusOK
 	out := &response{JsonRpc: "2.0", Id: id}
 	if failed != nil {
@@ -465,7 +472,10 @@ func (s *Server) reply(id jsontext.Value, result any, failed *failure) *Reply {
 
 	body, err := json.Marshal(out, json.Deterministic(true))
 	if err != nil {
-		slog.Error("An MCP response could not be marshalled.", slog.Any("error", altshiftErrors.NewWithTrace(fmt.Errorf("json marshal: %w", err))))
+		slog.ErrorContext(
+			altshiftContext.WithError(ctx, altshiftErrors.NewWithTrace(fmt.Errorf("json marshal: %w", err))),
+			"An MCP response could not be marshalled.",
+		)
 		return &Reply{
 			Status: http.StatusInternalServerError,
 			Body:   []byte(`{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"The response could not be written."}}`),
