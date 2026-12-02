@@ -2,14 +2,17 @@ package http_context_extractor
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json/v2"
 	"log/slog"
 	"net/http"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	altshiftHttpContext "github.com/altshiftab/utils_go/pkg/http/context"
 	altshiftHttpTypes "github.com/altshiftab/utils_go/pkg/http/types"
@@ -1889,6 +1892,79 @@ func TestExtractor_Handle_InvalidUtf8(t *testing.T) {
 			}
 			if record.NumAttrs() == 0 {
 				t.Fatal("expected the exchange's attributes")
+			}
+		})
+	}
+}
+
+// TestExtractor_Handle_NamesHttpOnce writes what the extractor adds through a JSON handler that does
+// not merge groups, as a service whose logger is built that way does, and decodes the line as JSON
+// that names a member twice is refused: the request's id and its HTTP context share one http object.
+func TestExtractor_Handle_NamesHttpOnce(t *testing.T) {
+	t.Parallel()
+
+	newHttpContext := func(t *testing.T) *altshiftHttpTypes.HttpContext {
+		t.Helper()
+
+		request, err := http.ReadRequest(bufio.NewReader(strings.NewReader("GET /test HTTP/1.1\r\nHost: example.com\r\n\r\n")))
+		if err != nil {
+			t.Fatalf("read request: %v", err)
+		}
+
+		return &altshiftHttpTypes.HttpContext{Request: request, Response: &http.Response{StatusCode: http.StatusOK}}
+	}
+
+	testCases := []struct {
+		name          string
+		requestId     string
+		withHttp      bool
+		wantRequestId string
+		wantMethod    string
+	}{
+		{name: "the request id alone", requestId: "r1", wantRequestId: "r1"},
+		{name: "the HTTP context alone", withHttp: true, wantMethod: "GET"},
+		{name: "both", requestId: "r1", withHttp: true, wantRequestId: "r1", wantMethod: "GET"},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			if testCase.requestId != "" {
+				ctx = context.WithValue(ctx, altshiftHttpContext.RequestIdContextKey, testCase.requestId)
+			}
+			if testCase.withHttp {
+				ctx = context.WithValue(ctx, altshiftHttpContext.HttpContextContextKey, newHttpContext(t))
+			}
+
+			record := slog.NewRecord(time.Now(), slog.LevelInfo, "A request.", 0)
+			if err := (&Extractor{}).Handle(ctx, &record); err != nil {
+				t.Fatalf("handle: %v", err)
+			}
+
+			var buffer bytes.Buffer
+			if err := slog.NewJSONHandler(&buffer, nil).Handle(ctx, record); err != nil {
+				t.Fatalf("json handler: %v", err)
+			}
+
+			var line struct {
+				Http struct {
+					Request struct {
+						Id     string `json:"id"`
+						Method string `json:"method"`
+					} `json:"request"`
+				} `json:"http"`
+			}
+			if err := json.Unmarshal(buffer.Bytes(), &line); err != nil {
+				t.Fatalf("decode %s: %v", buffer.String(), err)
+			}
+
+			if line.Http.Request.Id != testCase.wantRequestId {
+				t.Errorf("http.request.id = %q, want %q", line.Http.Request.Id, testCase.wantRequestId)
+			}
+			if line.Http.Request.Method != testCase.wantMethod {
+				t.Errorf("http.request.method = %q, want %q", line.Http.Request.Method, testCase.wantMethod)
 			}
 		})
 	}

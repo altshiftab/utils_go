@@ -1085,9 +1085,15 @@ func (e *Extractor) Handle(ctx context.Context, record *slog.Record) error {
 		return nil
 	}
 
-	if requestId, ok := ctx.Value(altshiftHttpContext.RequestIdContextKey).(string); ok {
-		record.Add(slog.Group("http", slog.Group("request", slog.String("id", requestId))))
-	}
+	// The request's id goes inside the http object the HTTP context is written as, when there is one:
+	// added as a group of its own beside it, http would be a name twice on the line, which a handler
+	// that does not merge groups writes as it is.
+	requestId, hasRequestId := ctx.Value(altshiftHttpContext.RequestIdContextKey).(string)
+	defer func() {
+		if hasRequestId {
+			record.Add(slog.Group("http", slog.Group("request", slog.String("id", requestId))))
+		}
+	}()
 
 	if httpContext, ok := ctx.Value(altshiftHttpContext.HttpContextContextKey).(*altshiftHttpTypes.HttpContext); ok && httpContext != nil {
 		if httpContext.User == nil {
@@ -1113,6 +1119,17 @@ func (e *Extractor) Handle(ctx context.Context, record *slog.Record) error {
 		}
 
 		if base != nil {
+			if hasRequestId {
+				if base.Http == nil {
+					base.Http = &schema.Http{}
+				}
+				if base.Http.Request == nil {
+					base.Http.Request = &schema.HttpRequest{}
+				}
+				base.Http.Request.Id = requestId
+				hasRequestId = false
+			}
+
 			maskedHeaders := e.headersToMaskForUrl(base.Url)
 
 			// The URL as it arrived, which the body masks are matched against as the header masks
