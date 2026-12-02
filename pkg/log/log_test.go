@@ -510,6 +510,26 @@ func TestMakeErrorAttrs(t *testing.T) {
 			},
 		},
 		{
+			// Each cause once: a cause written with a chain of its own, and the chain again after it,
+			// names cause twice in one object.
+			name:      "causes within causes",
+			extractor: &ErrorContextExtractor{},
+			err: altshiftErrors.New(fmt.Errorf("outer: %w",
+				altshiftErrors.New(fmt.Errorf("middle: %w", &altshiftErrors.Error{Message: "inner", Cause: errBase})),
+			)),
+			assert: func(t *testing.T, m map[string]any) {
+				if got := dig(t, m, "cause", "message"); got != "middle: inner" {
+					t.Fatalf("cause.message = %v, want middle: inner", got)
+				}
+				if got := dig(t, m, "cause", "cause", "message"); got != "inner" {
+					t.Fatalf("cause.cause.message = %v, want inner", got)
+				}
+				if got := dig(t, m, "cause", "cause", "cause", "message"); got != "base" {
+					t.Fatalf("cause.cause.cause.message = %v, want base", got)
+				}
+			},
+		},
+		{
 			name:      "skip cause",
 			extractor: &ErrorContextExtractor{SkipCause: true},
 			err:       &altshiftErrors.Error{Message: "mid", Cause: errBase},
