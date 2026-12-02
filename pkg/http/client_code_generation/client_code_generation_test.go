@@ -500,3 +500,116 @@ func TestRenderBaseUrl(t *testing.T) {
 		})
 	}
 }
+
+// accountEndpoint and customerEndpoint take URL inputs of the same name, each declared in a scope of its own, as two
+// packages' would be: the second to be declared is numbered.
+func accountEndpoint() *endpointPkg.Endpoint {
+	type urlInput struct {
+		AccountId string `json:"account_id"`
+	}
+	type account struct {
+		Name string `json:"name"`
+	}
+	return &endpointPkg.Endpoint{
+		Method: "GET",
+		Path:   "/api/account",
+		Hint: &endpointPkg.Hint{
+			UrlInputType:      reflect.TypeFor[urlInput](),
+			OutputType:        reflect.TypeFor[account](),
+			OutputContentType: "application/json",
+		},
+	}
+}
+
+func customerEndpoint() *endpointPkg.Endpoint {
+	type urlInput struct {
+		CustomerId string `json:"customer_id"`
+	}
+	type customer struct {
+		Name string `json:"name"`
+	}
+	return &endpointPkg.Endpoint{
+		Method: "GET",
+		Path:   "/api/customer",
+		Hint: &endpointPkg.Hint{
+			UrlInputType:      reflect.TypeFor[urlInput](),
+			OutputType:        reflect.TypeFor[customer](),
+			OutputContentType: "application/json",
+		},
+	}
+}
+
+// The declarations, and which of two types of one name is numbered, follow the order the endpoints are given in, the
+// same run after run. The types were once gathered in a map, whose order is drawn afresh each time it is ranged over,
+// so the output changed from one run to the next, and UrlInput2 was one endpoint's input or the other's.
+func TestRenderOrder(t *testing.T) {
+	t.Parallel()
+
+	account, customer := accountEndpoint(), customerEndpoint()
+
+	testCases := []struct {
+		name                 string
+		endpoints            []*endpointPkg.Endpoint
+		expectedDeclarations []string
+		expectedSignatures   []string
+	}{
+		{
+			name:      "account first",
+			endpoints: []*endpointPkg.Endpoint{account, customer},
+			expectedDeclarations: []string{
+				"export interface UrlInput {\n\taccount_id: string;",
+				"export interface Account {",
+				"export interface UrlInput2 {\n\tcustomer_id: string;",
+				"export interface Customer {",
+			},
+			expectedSignatures: []string{"(urlInput: UrlInput): Promise<Account>", "(urlInput: UrlInput2): Promise<Customer>"},
+		},
+		{
+			name:      "customer first",
+			endpoints: []*endpointPkg.Endpoint{customer, account},
+			expectedDeclarations: []string{
+				"export interface UrlInput {\n\tcustomer_id: string;",
+				"export interface Customer {",
+				"export interface UrlInput2 {\n\taccount_id: string;",
+				"export interface Account {",
+			},
+			expectedSignatures: []string{"(urlInput: UrlInput2): Promise<Account>", "(urlInput: UrlInput): Promise<Customer>"},
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			output, err := Render(testCase.endpoints, nil)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+
+			position := 0
+			for _, declaration := range testCase.expectedDeclarations {
+				index := strings.Index(output[position:], declaration)
+				if index < 0 {
+					t.Fatalf("expected %q after the declarations before it, got:\n%s", declaration, output)
+				}
+				position += index + len(declaration)
+			}
+			for _, signature := range testCase.expectedSignatures {
+				if !strings.Contains(output, signature) {
+					t.Errorf("expected %q, got:\n%s", signature, output)
+				}
+			}
+
+			// A map's order agreeing with the endpoints' twenty times over would be chance.
+			for range 20 {
+				again, err := Render(testCase.endpoints, nil)
+				if err != nil {
+					t.Fatalf("render: %v", err)
+				}
+				if again != output {
+					t.Fatalf("expected the same output on every render, got:\n%s\nthen:\n%s", output, again)
+				}
+			}
+		})
+	}
+}

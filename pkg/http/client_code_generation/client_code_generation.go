@@ -96,8 +96,23 @@ var scriptTemplate = template.Must(
 	}).Parse(scriptTemplateData),
 )
 
+// makeTypescriptContext declares the types the endpoints take and return, in the order the endpoints name them: each
+// endpoint's input, URL input and output, a type named twice declared where it is first named. The context renders
+// declarations in the order they are added, and numbers a second type of a name already taken (UrlInput2), so that
+// order is what keeps the output, and the names in it, the same from one run to the next.
 func makeTypescriptContext(endpoints []*endpointPkg.Endpoint) (*typeGenerationTypescriptTypes.Context, error) {
-	typesSet := make(map[reflect.Type]struct{})
+	var typeElements []any
+	added := make(map[reflect.Type]struct{})
+	add := func(t reflect.Type) {
+		if t == nil {
+			return
+		}
+		if _, ok := added[t]; ok {
+			return
+		}
+		added[t] = struct{}{}
+		typeElements = append(typeElements, t)
+	}
 
 	for _, endpoint := range endpoints {
 		if endpoint == nil {
@@ -110,18 +125,10 @@ func makeTypescriptContext(endpoints []*endpointPkg.Endpoint) (*typeGenerationTy
 		}
 
 		if formInputType(endpointContentType(endpoint)) == "" {
-			typesSet[hint.InputType] = struct{}{}
+			add(hint.InputType)
 		}
-		typesSet[hint.UrlInputType] = struct{}{}
-		typesSet[hint.OutputType] = struct{}{}
-	}
-
-	var typeElements []any
-	for t := range typesSet {
-		if t == nil {
-			continue
-		}
-		typeElements = append(typeElements, t)
+		add(hint.UrlInputType)
+		add(hint.OutputType)
 	}
 
 	tsContext := typeGenerationTypescriptTypes.Context{Context: typeGenerationTypesContext.New()}
