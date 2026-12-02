@@ -6,8 +6,12 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -247,6 +251,60 @@ func TestLaunchExited(t *testing.T) {
 
 	if _, err := Launch(ctx, exits, t.TempDir()); !errors.Is(err, ErrChromeExited) {
 		t.Fatalf("expected chrome to have exited, got %v", err)
+	}
+}
+
+// TestLaunchFlags: Launch starts Chrome with the container's flags, its
+// sandbox off; LaunchDesktop without them, its sandbox kept. The stand-in
+// writes the arguments it was given and exits.
+func TestLaunchFlags(t *testing.T) {
+	t.Parallel()
+
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skipf("no sh to stand in for chrome: %v", err)
+	}
+	testCases := []struct {
+		name    string
+		launch  func(ctx context.Context, chromePath string, profileDirectory string, flags ...string) (*Browser, error)
+		sandbox bool
+	}{
+		{name: "in a container", launch: Launch},
+		{name: "on a desktop", launch: LaunchDesktop, sandbox: true},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			directory := t.TempDir()
+			recorded := filepath.Join(directory, "arguments")
+			standIn := filepath.Join(directory, "chrome")
+			script := "#!" + shell + "\nprintf '%s\\n' \"$@\" > '" + recorded + "'\n"
+			//nolint:gosec // G306: the stand-in is run, so it must be executable.
+			if err := os.WriteFile(standIn, []byte(script), 0o700); err != nil {
+				t.Fatalf("write file: %v", err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if _, err := testCase.launch(ctx, standIn, filepath.Join(directory, "profile"), "--extra"); !errors.Is(err, ErrChromeExited) {
+				t.Fatalf("expected the stand-in to have exited, got %v", err)
+			}
+			data, err := os.ReadFile(recorded)
+			if err != nil {
+				t.Fatalf("read file: %v", err)
+			}
+			arguments := strings.Split(strings.TrimSpace(string(data)), "\n")
+			for _, flag := range ContainerFlags {
+				if slices.Contains(arguments, flag) == testCase.sandbox {
+					t.Errorf("%s given: %v, the sandbox kept: %v", flag, !testCase.sandbox, testCase.sandbox)
+				}
+			}
+			for _, flag := range append(slices.Clone(DesktopFlags), "--extra", "about:blank") {
+				if !slices.Contains(arguments, flag) {
+					t.Errorf("%s not given: %v", flag, arguments)
+				}
+			}
+		})
 	}
 }
 

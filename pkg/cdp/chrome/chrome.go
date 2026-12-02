@@ -40,19 +40,29 @@ const (
 // ErrChromeExited is Chrome gone before it listened.
 var ErrChromeExited = errors.New("chrome exited")
 
-// DefaultFlags are what Chrome is started with besides the profile and the
-// port. The sandbox needs namespaces a container does not give, and /dev/shm in
-// a container is too small for Chrome's shared memory.
-var DefaultFlags = []string{
+// DesktopFlags are what LaunchDesktop starts Chrome with besides the profile
+// and the port: a Chrome on a desktop, its sandbox kept.
+var DesktopFlags = []string{
 	"--no-first-run",
 	"--no-default-browser-check",
-	"--no-sandbox",
-	"--disable-dev-shm-usage",
 	"--password-store=basic",
 	"--window-size=1280,720",
 	// Nothing to Google while it runs: no update checks, no field trials.
 	"--disable-background-networking",
 }
+
+// ContainerFlags are what a container needs besides DesktopFlags: the sandbox
+// needs namespaces a container does not give, and /dev/shm in a container is
+// too small for Chrome's shared memory. On a desktop they would only leave
+// Chrome's renderers unsandboxed.
+var ContainerFlags = []string{
+	"--no-sandbox",
+	"--disable-dev-shm-usage",
+}
+
+// DefaultFlags are what Launch starts Chrome with besides the profile and the
+// port: DesktopFlags and ContainerFlags, for a Chrome in a container.
+var DefaultFlags = slices.Concat(DesktopFlags, ContainerFlags)
 
 // Browser is a running Chrome and the connection to it.
 type Browser struct {
@@ -72,6 +82,16 @@ type Page struct {
 // flags given, and connects to it. Chrome is killed, with every process it
 // started, when the context ends; Close ends it sooner, and more gently.
 func Launch(ctx context.Context, chromePath string, profileDirectory string, flags ...string) (*Browser, error) {
+	return launch(ctx, chromePath, profileDirectory, DefaultFlags, flags)
+}
+
+// LaunchDesktop is Launch for a Chrome on a desktop: started with DesktopFlags
+// rather than DefaultFlags, so that its renderers keep their sandbox.
+func LaunchDesktop(ctx context.Context, chromePath string, profileDirectory string, flags ...string) (*Browser, error) {
+	return launch(ctx, chromePath, profileDirectory, DesktopFlags, flags)
+}
+
+func launch(ctx context.Context, chromePath string, profileDirectory string, base []string, flags []string) (*Browser, error) {
 	if chromePath == "" {
 		return nil, altshiftErrors.NewWithTrace(empty_error.New("chrome path"))
 	}
@@ -84,7 +104,7 @@ func Launch(ctx context.Context, chromePath string, profileDirectory string, fla
 		return nil, fmt.Errorf("free port: %w", err)
 	}
 
-	arguments := append(slices.Clone(DefaultFlags), flags...)
+	arguments := slices.Concat(base, flags)
 	arguments = append(
 		arguments,
 		"--user-data-dir="+profileDirectory,
