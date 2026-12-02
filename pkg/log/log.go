@@ -19,6 +19,7 @@ import (
 	context2 "github.com/altshiftab/utils_go/pkg/context"
 	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
 	altshiftJws "github.com/altshiftab/utils_go/pkg/json/jose/jws"
+	"github.com/altshiftab/utils_go/pkg/log/handler/tree"
 	altshiftStrings "github.com/altshiftab/utils_go/pkg/strings"
 )
 
@@ -147,13 +148,15 @@ type ErrorContextExtractor struct {
 }
 
 func (extractor *ErrorContextExtractor) MakeErrorAttrs(err error) []any {
-	return extractor.makeErrorAttrs(context.Background(), err) //nolint:contextcheck // Deliberate: no context but the ones the error carries; see makeErrorAttrs.
+	return extractor.makeErrorAttrs(context.Background(), err, !extractor.SkipCause) //nolint:contextcheck // Deliberate: no context but the ones the error carries; see makeErrorAttrs.
 }
 
 // makeErrorAttrs is MakeErrorAttrs with ctx the context of the error wrapping err, which a URL err
 // carries is relative to where err carries none of its own: a fetch's *url.Error is a cause of the
-// error that carries the HTTP context of its request.
-func (extractor *ErrorContextExtractor) makeErrorAttrs(ctx context.Context, err error) []any { //nolint:contextcheck // Deliberate: the context a URL is relative to is the error's own, not the caller's.
+// error that carries the HTTP context of its request. withCause is whether the attrs end with the
+// chain of err's causes; a cause in that chain is described without one of its own, the chain
+// already going on below it.
+func (extractor *ErrorContextExtractor) makeErrorAttrs(ctx context.Context, err error, withCause bool) []any { //nolint:contextcheck // Deliberate: the context a URL is relative to is the error's own, not the caller's.
 	if err == nil {
 		return nil
 	}
@@ -232,7 +235,7 @@ func (extractor *ErrorContextExtractor) makeErrorAttrs(ctx context.Context, err 
 		}
 	}
 
-	if !extractor.SkipCause {
+	if withCause {
 		wrappedErrors := altshiftErrors.CollectWrappedErrors(err)
 		var lastWrappedErrorAttrs []any
 
@@ -247,7 +250,7 @@ func (extractor *ErrorContextExtractor) makeErrorAttrs(ctx context.Context, err 
 				continue
 			}
 
-			wrappedErrorAttrs := extractor.makeErrorAttrs(ctx, wrappedError)
+			wrappedErrorAttrs := extractor.makeErrorAttrs(ctx, wrappedError, false)
 
 			if lastWrappedErrorAttrs != nil {
 				wrappedErrorAttrs = append(
@@ -379,7 +382,14 @@ func (extractor *ErrorContextExtractor) Handle(ctx context.Context, record *slog
 		// masks the message only for a logging context that carries one.
 		record.Message = extractor.maskErrorText(errorContext(logErr), logErr, record.Message) //nolint:contextcheck // Deliberate: a URL the error carries is relative to its own request, not the logging context's.
 
-		record.Add(slog.Group("error", extractor.MakeErrorAttrs(logErr)...)) //nolint:contextcheck // Deliberate: as for the message, the error's own context, not the logging one.
+		// The error's attrs and each kind of context it has are merged into one error group, added
+		// once: two members of one name, which slog would write as given, are refused by the log
+		// store, or one of them is lost.
+		errorGroup := new(tree.Group)
+		errorGroup.Merge(nil, slog.Group("error", extractor.MakeErrorAttrs(logErr)...)) //nolint:contextcheck // Deliberate: as for the message, the error's own context, not the logging one.
+		addContext := func(attrs ...any) {
+			errorGroup.Merge(nil, slog.Group("error", slog.Group("context", attrs...)))
+		}
 
 		if contextErr, ok := errors.AsType[altshiftErrors.ContextErrorI](logErr); ok {
 			if contextErrCtxPtr := contextErr.GetContext(); contextErrCtxPtr != nil {
@@ -406,7 +416,7 @@ func (extractor *ErrorContextExtractor) Handle(ctx context.Context, record *slog
 					)
 
 					if len(attrs) > 0 {
-						record.Add(slog.Group("error", slog.Group("context", attrs...)))
+						addContext(attrs...)
 						break
 					}
 				}
@@ -433,7 +443,7 @@ func (extractor *ErrorContextExtractor) Handle(ctx context.Context, record *slog
 			}
 
 			if len(contextAttrs) > 0 {
-				record.Add(slog.Group("error", slog.Group("context", contextAttrs...)))
+				addContext(contextAttrs...)
 			}
 		}
 
@@ -449,7 +459,7 @@ func (extractor *ErrorContextExtractor) Handle(ctx context.Context, record *slog
 			}
 
 			if len(contextAttrs) > 0 {
-				record.Add(slog.Group("error", slog.Group("context", contextAttrs...)))
+				addContext(contextAttrs...)
 			}
 		}
 
@@ -468,20 +478,20 @@ func (extractor *ErrorContextExtractor) Handle(ctx context.Context, record *slog
 			}
 
 			if len(contextAttrs) > 0 {
-				record.Add(slog.Group("error", slog.Group("context", contextAttrs...)))
+				addContext(contextAttrs...)
 			}
 		}
 
 		if pathErr, ok := errors.AsType[*fs.PathError](logErr); ok {
 			if path := pathErr.Path; path != "" {
-				record.Add(slog.Group("error", slog.Group("context", slog.Group("file", slog.String("path", path)))))
+				addContext(slog.Group("file", slog.String("path", path)))
 			}
 		}
 
 		if certVerErr, ok := errors.AsType[*tls.CertificateVerificationError](logErr); ok {
 			if certs := certVerErr.UnverifiedCertificates; len(certs) > 0 {
 				if serverAttrs := makeTlsCertAttrs(certs[0]); len(serverAttrs) > 0 {
-					record.Add(slog.Group("error", slog.Group("context", slog.Group("tls", slog.Group("server", serverAttrs...)))))
+					addContext(slog.Group("tls", slog.Group("server", serverAttrs...)))
 				}
 			}
 		}
@@ -498,9 +508,11 @@ func (extractor *ErrorContextExtractor) Handle(ctx context.Context, record *slog
 			}
 
 			if len(tlsAttrs) > 0 {
-				record.Add(slog.Group("error", slog.Group("context", slog.Group("tls", tlsAttrs...))))
+				addContext(slog.Group("tls", tlsAttrs...))
 			}
 		}
+
+		record.AddAttrs(errorGroup.Render()...)
 	}
 
 	if len(contextExtractorErrs) > 0 {
