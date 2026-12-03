@@ -12,7 +12,7 @@ import (
 type testPostOrder struct {
 	Type                  string `json:"type" jsonschema:"type"`
 	LegalBasis            string `json:"legal_basis" jsonschema:"legal_basis"`
-	ProjectId             string `json:"project_id,omitzero" jsonschema:"project_id,optional"`
+	ProjectId             string `json:"project_id,omitzero" jsonschema:"project_id,optional,format:uuid"`
 	AdditionalInformation string `json:"additional_information,omitzero" jsonschema:"additional_information,optional"`
 }
 
@@ -36,6 +36,7 @@ func validOrderValue() map[any]any {
 		"legal_basis":   "contract",
 		"name":          "Meriadoc Brandybuck",
 		"email_address": "meriadoc.brandybuck@buckland.example",
+		"project_id":    "6F1C2A4E-9b3d-4c5e-8a7f-0123456789ab",
 		"documents": []any{
 			map[any]any{"file_name": "passport.pdf", "content": []byte{0x25, 0x50, 0x44, 0x46}},
 		},
@@ -160,6 +161,24 @@ func TestValidateViolations(t *testing.T) {
 			mutate:      func(value map[any]any) { value["email_address"] = "not-an-email" },
 			path:        "/email_address",
 			messagePart: "invalid email",
+		},
+		{
+			name:        "not a uuid",
+			mutate:      func(value map[any]any) { value["project_id"] = "not-a-uuid" },
+			path:        "/project_id",
+			messagePart: "invalid uuid",
+		},
+		{
+			name:        "a uuid without its hyphens",
+			mutate:      func(value map[any]any) { value["project_id"] = "6f1c2a4e9b3d4c5e8a7f0123456789ab" },
+			path:        "/project_id",
+			messagePart: "invalid uuid",
+		},
+		{
+			name:        "a uuid with a digit too many",
+			mutate:      func(value map[any]any) { value["project_id"] = "6f1c2a4e-9b3d-4c5e-8a7f-0123456789abc" },
+			path:        "/project_id",
+			messagePart: "invalid uuid",
 		},
 		{
 			name: "empty document content",
