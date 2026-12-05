@@ -1,0 +1,866 @@
+// Package dbus is a D-Bus client of a small size: method calls, and the signals waited for, over a Unix socket with
+// EXTERNAL authentication. Values are marshalled by their signatures.
+package dbus
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
+	"github.com/altshiftab/utils_go/pkg/errors/types/nil_error"
+)
+
+var (
+	// ErrMessage is a message that breaks the D-Bus wire format.
+	ErrMessage = errors.New("not a D-Bus message")
+	// ErrRefused is the bus, or a peer on it, refusing a call or this client.
+	ErrRefused = errors.New("the bus refused")
+)
+
+// Error is an error reply to a call: its name, as org.freedesktop.DBus.Error.AccessDenied, and its text.
+type Error struct {
+	Name string
+	Text string
+}
+
+func (replyError *Error) Error() string {
+	if replyError.Text == "" {
+		return replyError.Name
+	}
+
+	return replyError.Name + ": " + replyError.Text
+}
+
+// Unwrap makes an error reply ErrRefused.
+func (replyError *Error) Unwrap() error {
+	return ErrRefused
+}
+
+// The bus itself, as a peer on it.
+const (
+	BusName      = "org.freedesktop.DBus"
+	BusPath      = "/org/freedesktop/DBus"
+	BusInterface = "org.freedesktop.DBus"
+)
+
+// DefaultSystemBusSocket is the system bus's socket where DBUS_SYSTEM_BUS_ADDRESS names none.
+const DefaultSystemBusSocket = "/run/dbus/system_bus_socket"
+
+// Message types.
+const (
+	TypeMethodCall   byte = 1
+	TypeMethodReturn byte = 2
+	TypeError        byte = 3
+	TypeSignal       byte = 4
+)
+
+// Header fields.
+const (
+	FieldPath        byte = 1
+	FieldInterface   byte = 2
+	FieldMember      byte = 3
+	FieldErrorName   byte = 4
+	FieldReplySerial byte = 5
+	FieldDestination byte = 6
+	FieldSender      byte = 7
+	FieldSignature   byte = 8
+)
+
+// maxMessage is the longest message read: the specification's limit.
+const maxMessage = 128 << 20
+
+// maxDepth is how deeply types may nest: the specification's limit for arrays and structs together.
+const maxDepth = 64
+
+// ObjectPath is a value marshalled as an object path, o. One decodes as a string.
+type ObjectPath string
+
+// Variant is a value marshalled with its signature, v.
+type Variant struct {
+	Signature string
+	Value     any
+}
+
+// splitSignature splits a signature into its complete types.
+func splitSignature(signature string) ([]string, error) {
+	var types []string
+	for signature != "" {
+		length, err := completeType(signature, 0)
+		if err != nil {
+			return nil, err
+		}
+		types = append(types, signature[:length])
+		signature = signature[length:]
+	}
+
+	return types, nil
+}
+
+// completeType is the length of the complete type a signature starts with.
+func completeType(signature string, depth int) (int, error) {
+	if depth > maxDepth {
+		return 0, altshiftErrors.NewWithTrace(fmt.Errorf("%w: types nested too deeply", ErrMessage))
+	}
+	if signature == "" {
+		return 0, altshiftErrors.NewWithTrace(fmt.Errorf("%w: a signature cut short", ErrMessage))
+	}
+	switch signature[0] {
+	case 'y', 'b', 'n', 'q', 'i', 'u', 'x', 't', 'd', 's', 'o', 'g', 'v', 'h':
+		return 1, nil
+	case 'a':
+		length, err := completeType(signature[1:], depth+1)
+		return 1 + length, err
+	case '(', '{':
+		closing := byte(')')
+		if signature[0] == '{' {
+			closing = '}'
+		}
+		at := 1
+		for at < len(signature) && signature[at] != closing {
+			length, err := completeType(signature[at:], depth+1)
+			if err != nil {
+				return 0, err
+			}
+			at += length
+		}
+		if at >= len(signature) || at == 1 {
+			return 0, altshiftErrors.NewWithTrace(fmt.Errorf("%w: an unclosed or empty struct in %q", ErrMessage, signature))
+		}
+		return at + 1, nil
+	default:
+		return 0, altshiftErrors.NewWithTrace(fmt.Errorf("%w: type %q", ErrMessage, signature[0]))
+	}
+}
+
+// alignment is the boundary a type's values start on.
+func alignment(signature string) int {
+	switch signature[0] {
+	case 'y', 'g', 'v':
+		return 1
+	case 'n', 'q':
+		return 2
+	case 'x', 't', 'd', '(', '{':
+		return 8
+	default:
+		return 4
+	}
+}
+
+// encoder marshals values little-endian, aligned from the start of its data, which is where a message or its body
+// starts: both start on an eight-byte boundary.
+type encoder struct {
+	data []byte
+}
+
+func (encoder *encoder) align(boundary int) {
+	for len(encoder.data)%boundary != 0 {
+		encoder.data = append(encoder.data, 0)
+	}
+}
+
+func (encoder *encoder) uint32(value uint32) {
+	encoder.align(4)
+	encoder.data = binary.LittleEndian.AppendUint32(encoder.data, value)
+}
+
+func (encoder *encoder) string(value string) error {
+	if strings.IndexByte(value, 0) >= 0 || len(value) > math.MaxUint32 {
+		return altshiftErrors.NewWithTrace(fmt.Errorf("%w: a string with a NUL or too long", ErrMessage))
+	}
+	encoder.uint32(uint32(len(value))) //nolint:gosec // checked above
+	encoder.data = append(append(encoder.data, value...), 0)
+
+	return nil
+}
+
+func (encoder *encoder) signature(value string) error {
+	if len(value) > math.MaxUint8 {
+		return altshiftErrors.NewWithTrace(fmt.Errorf("%w: a signature too long", ErrMessage))
+	}
+	if _, err := splitSignature(value); err != nil {
+		return err
+	}
+	encoder.data = append(append(append(encoder.data, byte(len(value))), value...), 0) //nolint:gosec // checked above
+
+	return nil
+}
+
+// encode marshals a value as the complete type signature: byte, bool, int32, uint32, int64, uint64, string,
+// ObjectPath, *Variant, []any for an array or a struct.
+func (encoder *encoder) encode(signature string, value any) error {
+	mismatch := func() error {
+		return altshiftErrors.NewWithTrace(fmt.Errorf("%w: %T as %s", ErrMessage, value, signature))
+	}
+
+	switch signature[0] {
+	case 'y':
+		number, ok := value.(byte)
+		if !ok {
+			return mismatch()
+		}
+		encoder.data = append(encoder.data, number)
+	case 'b':
+		truth, ok := value.(bool)
+		if !ok {
+			return mismatch()
+		}
+		number := uint32(0)
+		if truth {
+			number = 1
+		}
+		encoder.uint32(number)
+	case 'i':
+		number, ok := value.(int32)
+		if !ok {
+			return mismatch()
+		}
+		encoder.uint32(uint32(number)) //nolint:gosec // two's complement, as the wire carries it
+	case 'u':
+		number, ok := value.(uint32)
+		if !ok {
+			return mismatch()
+		}
+		encoder.uint32(number)
+	case 'x', 't':
+		var number uint64
+		switch typed := value.(type) {
+		case int64:
+			number = uint64(typed) //nolint:gosec // two's complement, as the wire carries it
+		case uint64:
+			number = typed
+		default:
+			return mismatch()
+		}
+		encoder.align(8)
+		encoder.data = binary.LittleEndian.AppendUint64(encoder.data, number)
+	case 's':
+		text, ok := value.(string)
+		if !ok {
+			return mismatch()
+		}
+		return encoder.string(text)
+	case 'o':
+		path, ok := value.(ObjectPath)
+		if !ok {
+			return mismatch()
+		}
+		return encoder.string(string(path))
+	case 'g':
+		text, ok := value.(string)
+		if !ok {
+			return mismatch()
+		}
+		return encoder.signature(text)
+	case 'v':
+		wrapped, ok := value.(*Variant)
+		if !ok || wrapped == nil {
+			return mismatch()
+		}
+		if types, err := splitSignature(wrapped.Signature); err != nil || len(types) != 1 {
+			return altshiftErrors.NewWithTrace(fmt.Errorf("%w: a variant of %q", ErrMessage, wrapped.Signature))
+		}
+		if err := encoder.signature(wrapped.Signature); err != nil {
+			return err
+		}
+		return encoder.encode(wrapped.Signature, wrapped.Value)
+	case 'a':
+		elements, ok := value.([]any)
+		if !ok {
+			return mismatch()
+		}
+		element := signature[1:]
+		encoder.uint32(0)
+		lengthAt := len(encoder.data) - 4
+		encoder.align(alignment(element))
+		start := len(encoder.data)
+		for _, current := range elements {
+			if err := encoder.encode(element, current); err != nil {
+				return err
+			}
+		}
+		binary.LittleEndian.PutUint32(encoder.data[lengthAt:], uint32(len(encoder.data)-start)) //nolint:gosec // a message is far shorter
+	case '(':
+		fields, ok := value.([]any)
+		if !ok {
+			return mismatch()
+		}
+		types, err := splitSignature(signature[1 : len(signature)-1])
+		if err != nil {
+			return err
+		}
+		if len(fields) != len(types) {
+			return mismatch()
+		}
+		encoder.align(8)
+		for index, field := range fields {
+			if err := encoder.encode(types[index], field); err != nil {
+				return err
+			}
+		}
+	default:
+		return mismatch()
+	}
+
+	return nil
+}
+
+// decoder unmarshals values from a message, aligned from its start.
+type decoder struct {
+	data  []byte
+	at    int
+	order binary.ByteOrder
+	depth int
+}
+
+func (decoder *decoder) align(boundary int) error {
+	for decoder.at%boundary != 0 {
+		if decoder.at >= len(decoder.data) || decoder.data[decoder.at] != 0 {
+			return altshiftErrors.NewWithTrace(fmt.Errorf("%w: bad padding", ErrMessage))
+		}
+		decoder.at++
+	}
+
+	return nil
+}
+
+func (decoder *decoder) take(length int) ([]byte, error) {
+	if length < 0 || length > len(decoder.data)-decoder.at {
+		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: cut short", ErrMessage))
+	}
+	taken := decoder.data[decoder.at : decoder.at+length]
+	decoder.at += length
+
+	return taken, nil
+}
+
+func (decoder *decoder) uint32() (uint32, error) {
+	if err := decoder.align(4); err != nil {
+		return 0, err
+	}
+	data, err := decoder.take(4)
+	if err != nil {
+		return 0, err
+	}
+
+	return decoder.order.Uint32(data), nil
+}
+
+func (decoder *decoder) string() (string, error) {
+	length, err := decoder.uint32()
+	if err != nil {
+		return "", err
+	}
+	if length > maxMessage {
+		return "", altshiftErrors.NewWithTrace(fmt.Errorf("%w: a string of %d bytes", ErrMessage, length))
+	}
+	data, err := decoder.take(int(length) + 1)
+	if err != nil {
+		return "", err
+	}
+
+	return string(data[:length]), nil
+}
+
+func (decoder *decoder) signature() (string, error) {
+	length, err := decoder.take(1)
+	if err != nil {
+		return "", err
+	}
+	data, err := decoder.take(int(length[0]) + 1)
+	if err != nil {
+		return "", err
+	}
+
+	return string(data[:length[0]]), nil
+}
+
+// decode unmarshals a value of the complete type signature, as encode takes it; an object path is a string, and a
+// descriptor (h) the uint32 index it is sent as.
+func (decoder *decoder) decode(signature string) (any, error) {
+	decoder.depth++
+	defer func() { decoder.depth-- }()
+	if decoder.depth > maxDepth {
+		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: values nested too deeply", ErrMessage))
+	}
+
+	switch signature[0] {
+	case 'y':
+		data, err := decoder.take(1)
+		if err != nil {
+			return nil, err
+		}
+		return data[0], nil
+	case 'b':
+		number, err := decoder.uint32()
+		return number == 1, err
+	case 'i':
+		number, err := decoder.uint32()
+		return int32(number), err //nolint:gosec // two's complement, as the wire carries it
+	case 'u', 'h':
+		return decoder.uint32()
+	case 'x', 't':
+		if err := decoder.align(8); err != nil {
+			return nil, err
+		}
+		data, err := decoder.take(8)
+		if err != nil {
+			return nil, err
+		}
+		if signature[0] == 'x' {
+			return int64(decoder.order.Uint64(data)), nil //nolint:gosec // two's complement, as the wire carries it
+		}
+		return decoder.order.Uint64(data), nil
+	case 's', 'o':
+		return decoder.string()
+	case 'g':
+		return decoder.signature()
+	case 'v':
+		inner, err := decoder.signature()
+		if err != nil {
+			return nil, err
+		}
+		if types, err := splitSignature(inner); err != nil || len(types) != 1 {
+			return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: a variant of %q", ErrMessage, inner))
+		}
+		value, err := decoder.decode(inner)
+		return &Variant{Signature: inner, Value: value}, err
+	case 'a':
+		length, err := decoder.uint32()
+		if err != nil {
+			return nil, err
+		}
+		if length > 64<<20 {
+			return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: an array of %d bytes", ErrMessage, length))
+		}
+		element := signature[1:]
+		if err := decoder.align(alignment(element)); err != nil {
+			return nil, err
+		}
+		end := decoder.at + int(length)
+		if end > len(decoder.data) {
+			return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: cut short", ErrMessage))
+		}
+		elements := []any{}
+		for decoder.at < end {
+			current, err := decoder.decode(element)
+			if err != nil {
+				return nil, err
+			}
+			elements = append(elements, current)
+		}
+		if decoder.at != end {
+			return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: an array's elements overrun it", ErrMessage))
+		}
+		return elements, nil
+	case '(', '{':
+		types, err := splitSignature(signature[1 : len(signature)-1])
+		if err != nil {
+			return nil, err
+		}
+		if err := decoder.align(8); err != nil {
+			return nil, err
+		}
+		fields := make([]any, 0, len(types))
+		for _, current := range types {
+			field, err := decoder.decode(current)
+			if err != nil {
+				return nil, err
+			}
+			fields = append(fields, field)
+		}
+		return fields, nil
+	default:
+		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: type %q is not read", ErrMessage, signature[0]))
+	}
+}
+
+// Message is a D-Bus message: its header fields by code, and its body. Paths, names and the signature are strings,
+// the reply serial a uint32.
+type Message struct {
+	Type   byte
+	Flags  byte
+	Serial uint32
+	Fields map[byte]any
+	Body   []any
+}
+
+// Field is a string header field, or "".
+func (message *Message) Field(code byte) string {
+	if message == nil {
+		return ""
+	}
+	if value, ok := message.Fields[code].(string); ok {
+		return value
+	}
+
+	return ""
+}
+
+// Path is the object the message is to or from.
+func (message *Message) Path() string {
+	return message.Field(FieldPath)
+}
+
+// Interface is the interface of the message's member.
+func (message *Message) Interface() string {
+	return message.Field(FieldInterface)
+}
+
+// Member is the method called or the signal sent.
+func (message *Message) Member() string {
+	return message.Field(FieldMember)
+}
+
+// Sender is the unique name of the connection that sent the message, which the bus sets on every message it passes
+// on, whatever its sender put there: the one header field a peer cannot forge.
+func (message *Message) Sender() string {
+	return message.Field(FieldSender)
+}
+
+// Marshal writes the message, its body of the given signature.
+func (message *Message) Marshal(signature string) ([]byte, error) {
+	if message == nil {
+		return nil, altshiftErrors.NewWithTrace(nil_error.New("message"))
+	}
+	types, err := splitSignature(signature)
+	if err != nil {
+		return nil, err
+	}
+	if len(types) != len(message.Body) {
+		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: %d values for %q", ErrMessage, len(message.Body), signature))
+	}
+	body := &encoder{}
+	for index, value := range message.Body {
+		if err := body.encode(types[index], value); err != nil {
+			return nil, err
+		}
+	}
+
+	fields := []any{}
+	for _, code := range []byte{FieldPath, FieldInterface, FieldMember, FieldErrorName, FieldReplySerial, FieldDestination, FieldSender} {
+		value, ok := message.Fields[code]
+		if !ok {
+			continue
+		}
+		var kind string
+		switch code {
+		case FieldPath:
+			text, ok := value.(string)
+			if !ok {
+				return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: a path of %T", ErrMessage, value))
+			}
+			kind, value = "o", ObjectPath(text)
+		case FieldReplySerial:
+			kind = "u"
+		default:
+			kind = "s"
+		}
+		fields = append(fields, []any{code, &Variant{Signature: kind, Value: value}})
+	}
+	if signature != "" {
+		fields = append(fields, []any{FieldSignature, &Variant{Signature: "g", Value: signature}})
+	}
+
+	header := &encoder{data: []byte{'l', message.Type, message.Flags, 1}}
+	header.uint32(uint32(len(body.data))) //nolint:gosec // a message is far shorter
+	header.uint32(message.Serial)
+	if err := header.encode("a(yv)", fields); err != nil {
+		return nil, err
+	}
+	header.align(8)
+
+	return append(header.data, body.data...), nil
+}
+
+// ReadMessage reads a message whole. A message that is read whole and does not parse leaves the reader at the next
+// one.
+func ReadMessage(reader io.Reader) (*Message, error) {
+	fixed := make([]byte, 16)
+	if _, err := io.ReadFull(reader, fixed); err != nil {
+		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("io read full: %w", err))
+	}
+	var order binary.ByteOrder
+	switch fixed[0] {
+	case 'l':
+		order = binary.LittleEndian
+	case 'B':
+		order = binary.BigEndian
+	default:
+		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: byte order %q", ErrMessage, fixed[0]))
+	}
+	bodyLength, fieldsLength := int64(order.Uint32(fixed[4:])), int64(order.Uint32(fixed[12:]))
+	headerLength := (16 + fieldsLength + 7) &^ 7
+	if headerLength+bodyLength > maxMessage {
+		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: %d and %d bytes", ErrMessage, fieldsLength, bodyLength))
+	}
+	// read as it comes rather than as long as the header says, which costs a short message nothing
+	rest, err := io.ReadAll(io.LimitReader(reader, headerLength+bodyLength-16))
+	if err != nil {
+		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("io read all: %w", err))
+	}
+	if int64(len(rest)) != headerLength+bodyLength-16 {
+		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: cut short", ErrMessage))
+	}
+
+	return parseMessage(slices.Concat(fixed, rest), order, int(headerLength))
+}
+
+// parseMessage reads a message's header fields and body.
+func parseMessage(data []byte, order binary.ByteOrder, headerLength int) (*Message, error) {
+	read := &Message{Type: data[1], Flags: data[2], Serial: order.Uint32(data[8:]), Fields: map[byte]any{}}
+	fieldsDecoder := &decoder{data: data[:headerLength], at: 12, order: order}
+	fields, err := fieldsDecoder.decode("a(yv)")
+	if err != nil {
+		return nil, err
+	}
+	for _, field := range fields.([]any) { //nolint:forcetypeassert // an array decodes to []any
+		pair := field.([]any)       //nolint:forcetypeassert // a struct decodes to []any
+		code := pair[0].(byte)      //nolint:forcetypeassert // y decodes to a byte
+		value := pair[1].(*Variant) //nolint:forcetypeassert // v decodes to a variant
+		read.Fields[code] = value.Value
+	}
+
+	signature := read.Field(FieldSignature)
+	types, err := splitSignature(signature)
+	if err != nil {
+		return nil, err
+	}
+	bodyDecoder := &decoder{data: data, at: headerLength, order: order}
+	for _, current := range types {
+		value, err := bodyDecoder.decode(current)
+		if err != nil {
+			return nil, err
+		}
+		read.Body = append(read.Body, value)
+	}
+	if bodyDecoder.at != len(data) {
+		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: %d bytes after the body", ErrMessage, len(data)-bodyDecoder.at))
+	}
+
+	return read, nil
+}
+
+// SessionBusSocket is the session bus's Unix socket: address's first, as DBUS_SESSION_BUS_ADDRESS gives it, or the
+// bus in the runtime directory without one. An abstract socket starts with @.
+func SessionBusSocket(address string, runtimeDir string) (string, error) {
+	if address == "" {
+		if runtimeDir == "" {
+			return "", altshiftErrors.NewWithTrace(fmt.Errorf("%w: no session bus: neither DBUS_SESSION_BUS_ADDRESS nor XDG_RUNTIME_DIR is set", ErrRefused))
+		}
+		return filepath.Join(runtimeDir, "bus"), nil
+	}
+
+	return unixSocket(address)
+}
+
+// SystemBusSocket is the system bus's Unix socket: address's first, as DBUS_SYSTEM_BUS_ADDRESS gives it, or
+// DefaultSystemBusSocket without one.
+func SystemBusSocket(address string) (string, error) {
+	if address == "" {
+		return DefaultSystemBusSocket, nil
+	}
+
+	return unixSocket(address)
+}
+
+// unixSocket is the first Unix socket of a bus address.
+func unixSocket(address string) (string, error) {
+	for candidate := range strings.SplitSeq(address, ";") {
+		rest, ok := strings.CutPrefix(candidate, "unix:")
+		if !ok {
+			continue
+		}
+		for pair := range strings.SplitSeq(rest, ",") {
+			key, value, _ := strings.Cut(pair, "=")
+			unescaped, err := url.PathUnescape(value)
+			if err != nil {
+				return "", altshiftErrors.NewWithTrace(fmt.Errorf("%w: address %q: %w", ErrRefused, address, err))
+			}
+			switch key {
+			case "path":
+				return unescaped, nil
+			case "abstract":
+				return "@" + unescaped, nil
+			}
+		}
+	}
+
+	return "", altshiftErrors.NewWithTrace(fmt.Errorf("%w: no Unix socket in the bus address %q", ErrRefused, address))
+}
+
+// Conn is a connection to a message bus. It is for one goroutine: a call reads until its reply, keeping the signals
+// it reads meanwhile for Wait.
+type Conn struct {
+	conn       net.Conn
+	reader     *bufio.Reader
+	serial     uint32
+	uniqueName string
+	// signals are those read while waiting for a reply, for Wait
+	signals []*Message
+}
+
+// Open authenticates on a connection as the user this process runs as, and says hello.
+func Open(conn net.Conn) (*Conn, error) {
+	if conn == nil {
+		return nil, altshiftErrors.NewWithTrace(nil_error.New("conn"))
+	}
+	opened := &Conn{conn: conn, reader: bufio.NewReader(conn)}
+	uid := hex.EncodeToString([]byte(strconv.Itoa(os.Getuid())))
+	if _, err := io.WriteString(conn, "\x00AUTH EXTERNAL "+uid+"\r\n"); err != nil {
+		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("conn write: %w", err))
+	}
+	line, err := opened.reader.ReadString('\n')
+	if err != nil {
+		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("bufio read string: %w", err))
+	}
+	if !strings.HasPrefix(line, "OK ") {
+		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: authentication: %s", ErrRefused, strings.TrimSpace(line)))
+	}
+	if _, err := io.WriteString(conn, "BEGIN\r\n"); err != nil {
+		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("conn write: %w", err))
+	}
+
+	reply, err := opened.Call(BusName, BusPath, BusInterface, "Hello", "")
+	if err != nil {
+		return nil, err
+	}
+	if len(reply.Body) > 0 {
+		opened.uniqueName, _ = reply.Body[0].(string)
+	}
+
+	return opened, nil
+}
+
+// UniqueName is the name the bus gave the connection.
+func (opened *Conn) UniqueName() string {
+	return opened.uniqueName
+}
+
+// Close closes the connection.
+func (opened *Conn) Close() error {
+	if err := opened.conn.Close(); err != nil {
+		return altshiftErrors.NewWithTrace(fmt.Errorf("conn close: %w", err))
+	}
+
+	return nil
+}
+
+// Call calls a method and returns its reply, keeping the signals read meanwhile for Wait. An error reply is an *Error.
+//
+// A reply is taken from the peer called where the bus lets that be told: a call to a unique name, or to the bus, is
+// answered by that peer alone, or by the bus with an error when it could not deliver it. A call to a well-known name
+// is answered by whoever owns the name, which a reply does not say; where that matters, ask the bus for the owner
+// (GetNameOwner) and call it by its unique name.
+func (opened *Conn) Call(destination string, path string, iface string, member string, signature string, arguments ...any) (*Message, error) {
+	opened.serial++
+	request := &Message{
+		Type:   TypeMethodCall,
+		Serial: opened.serial,
+		Fields: map[byte]any{FieldDestination: destination, FieldPath: path, FieldInterface: iface, FieldMember: member},
+		Body:   arguments,
+	}
+	data, err := request.Marshal(signature)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := opened.conn.Write(data); err != nil {
+		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("conn write: %w", err))
+	}
+
+	for {
+		reply, err := ReadMessage(opened.reader)
+		if err != nil {
+			return nil, err
+		}
+		if reply.Type == TypeSignal {
+			opened.signals = append(opened.signals, reply)
+			continue
+		}
+		if !answers(reply, request) {
+			continue
+		}
+		if reply.Type == TypeError {
+			text := ""
+			if len(reply.Body) > 0 {
+				text, _ = reply.Body[0].(string)
+			}
+			replyError := &Error{Name: reply.Field(FieldErrorName), Text: text}
+			return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%s.%s: %w", iface, member, replyError), destination, path)
+		}
+		return reply, nil
+	}
+}
+
+// answers reports whether reply is the answer to request: of its serial, and from where it was sent where the bus
+// lets that be told.
+func answers(reply *Message, request *Message) bool {
+	if reply.Type != TypeMethodReturn && reply.Type != TypeError {
+		return false
+	}
+	if serial, ok := reply.Fields[FieldReplySerial].(uint32); !ok || serial != request.Serial {
+		return false
+	}
+
+	destination := request.Field(FieldDestination)
+	sender := reply.Sender()
+	switch {
+	case destination == BusName:
+		return sender == BusName
+	case strings.HasPrefix(destination, ":"):
+		return sender == destination || (reply.Type == TypeError && sender == BusName)
+	default:
+		return true
+	}
+}
+
+// AddMatch asks the bus for the signals rule matches.
+func (opened *Conn) AddMatch(rule string) error {
+	_, err := opened.Call(BusName, BusPath, BusInterface, "AddMatch", "s", rule)
+
+	return err
+}
+
+// Wait returns the first signal match takes, of those kept and those read after. Anything else read is dropped.
+func (opened *Conn) Wait(match func(*Message) bool) (*Message, error) {
+	for index, signal := range opened.signals {
+		if match(signal) {
+			opened.signals = slices.Delete(opened.signals, index, index+1)
+			return signal, nil
+		}
+	}
+	opened.signals = nil
+
+	for {
+		read, err := ReadMessage(opened.reader)
+		if err != nil {
+			return nil, err
+		}
+		if read.Type == TypeSignal && match(read) {
+			return read, nil
+		}
+	}
+}
+
+// Bound makes a context's deadline and cancellation the connection's: a call or wait blocked on it then fails. The
+// returned function undoes it.
+func Bound(ctx context.Context, conn net.Conn) func() bool {
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+
+	return context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+}
