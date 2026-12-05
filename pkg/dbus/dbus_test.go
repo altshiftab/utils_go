@@ -29,6 +29,12 @@ func TestEncodeKnownBytes(t *testing.T) {
 			want: []byte{0xfe, 0xff, 0xff, 0xff, 1, 0, 0, 0}},
 		{name: "a signature and an object path", signature: "(go)", value: []any{"as", ObjectPath("/a")},
 			want: []byte{2, 'a', 's', 0, 2, 0, 0, 0, '/', 'a', 0}},
+		{name: "16-bit numbers, then a double aligned after them", signature: "(nqd)", value: []any{int16(-2), uint16(7), 1.5},
+			want: []byte{0xfe, 0xff, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xf8, 0x3f}},
+		{name: "bytes", signature: "ay", value: []byte{1, 2}, want: []byte{2, 0, 0, 0, 1, 2}},
+		{name: "bytes as values", signature: "ay", value: []any{byte(1), byte(2)}, want: []byte{2, 0, 0, 0, 1, 2}},
+		{name: "a dictionary, its entries aligned as structs", signature: "a{sy}", value: []any{[]any{"k", byte(1)}},
+			want: []byte{7, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 'k', 0, 1}},
 	}
 
 	for _, testCase := range testCases {
@@ -55,6 +61,12 @@ func TestEncodeRefusesMismatches(t *testing.T) {
 		value     any
 	}{
 		{name: "an int for a uint32", signature: "u", value: 7},
+		{name: "an int for an int16", signature: "n", value: 7},
+		{name: "an int16 for a uint16", signature: "q", value: int16(7)},
+		{name: "an int64 for a uint64", signature: "t", value: int64(-1)},
+		{name: "a uint64 for an int64", signature: "x", value: uint64(1)},
+		{name: "a float32 for a double", signature: "d", value: float32(1)},
+		{name: "values nested past what a decoder takes", signature: strings.Repeat("(", maxDepth) + "y" + strings.Repeat(")", maxDepth), value: nested(maxDepth, byte(1))},
 		{name: "a string with a NUL", signature: "s", value: "a\x00b"},
 		{name: "a string for an object path", signature: "o", value: "/a"},
 		{name: "a struct of too few fields", signature: "(su)", value: []any{"a"}},
@@ -68,6 +80,58 @@ func TestEncodeRefusesMismatches(t *testing.T) {
 
 			if err := (&encoder{}).encode(testCase.signature, testCase.value); !errors.Is(err, ErrMessage) {
 				t.Errorf("got %v, want %v", err, ErrMessage)
+			}
+		})
+	}
+}
+
+// nested is value in depth structs of one field.
+func nested(depth int, value any) any {
+	for range depth {
+		value = []any{value}
+	}
+
+	return value
+}
+
+func TestSplitSignature(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name      string
+		signature string
+		want      []string
+		wantErr   bool
+	}{
+		{name: "basic types", signature: "ybnqiuxtdsogh", want: []string{"y", "b", "n", "q", "i", "u", "x", "t", "d", "s", "o", "g", "h"}},
+		{name: "a dictionary", signature: "a{sv}u", want: []string{"a{sv}", "u"}},
+		{name: "a dictionary of dictionaries", signature: "a{sa{s(ii)}}", want: []string{"a{sa{s(ii)}}"}},
+		{name: "structs as deep as a decoder takes", signature: strings.Repeat("(", maxDepth-1) + "y" + strings.Repeat(")", maxDepth-1), want: []string{strings.Repeat("(", maxDepth-1) + "y" + strings.Repeat(")", maxDepth-1)}},
+		{name: "a dict entry outside an array", signature: "{sv}", wantErr: true},
+		{name: "a dict entry of a key alone", signature: "a{s}", wantErr: true},
+		{name: "a dict entry of three", signature: "a{sss}", wantErr: true},
+		{name: "a dict entry keyed by a struct", signature: "a{(s)u}", wantErr: true},
+		{name: "a dict entry keyed by a variant", signature: "a{vs}", wantErr: true},
+		{name: "an unclosed struct", signature: "(s", wantErr: true},
+		{name: "an empty struct", signature: "()", wantErr: true},
+		{name: "an array of nothing", signature: "a", wantErr: true},
+		{name: "a type that is none", signature: "z", wantErr: true},
+		{name: "nesting past the limit", signature: strings.Repeat("a", maxDepth+1) + "y", wantErr: true},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := splitSignature(testCase.signature)
+			if testCase.wantErr {
+				if !errors.Is(err, ErrMessage) {
+					t.Errorf("%q, %v; want %v", got, err, ErrMessage)
+				}
+				return
+			}
+			if err != nil || !reflect.DeepEqual(got, testCase.want) {
+				t.Errorf("%q, %v; want %q", got, err, testCase.want)
 			}
 		})
 	}
@@ -91,6 +155,9 @@ func TestMessageRoundTrip(t *testing.T) {
 			[]any{"ExecStart", &Variant{Signature: "a(sasb)", Value: []any{[]any{"/bin/x", []any{"/bin/x", "a b"}, false}}}},
 		}, []any{}}},
 		{name: "wide numbers and a byte", signature: "xtyb", body: []any{int64(-1), uint64(1 << 40), byte(9), false}},
+		{name: "16-bit numbers and doubles", signature: "nqdad", body: []any{int16(-3), uint16(65535), -0.25, []any{1e300, 0.0}}},
+		{name: "a dictionary", signature: "a{sv}", body: []any{[]any{[]any{"A", &Variant{Signature: "d", Value: 1.5}}, []any{"B", &Variant{Signature: "q", Value: uint16(2)}}}}},
+		{name: "bytes, and arrays of them", signature: "ayaayay", body: []any{[]byte{1, 2, 3}, []any{[]byte{4}, []byte{}}, []byte{}}},
 	}
 
 	for _, testCase := range testCases {
@@ -146,40 +213,73 @@ func TestReadMessageRefusesMalformed(t *testing.T) {
 		fields.align(8)
 		return fields.data
 	}
+	// withBody is a message of the signature and the body, written by hand
+	withBody := func(signature string, body ...byte) []byte {
+		data := withSignature(signature)
+		binary.LittleEndian.PutUint32(data[4:], uint32(len(body))) //nolint:gosec // a test's short body
+		return append(data, body...)
+	}
+	version := make([]byte, len(valid))
+	copy(version, valid)
+	version[3] = 2
+	// a signature field of "y" ends a byte before the header's end, leaving one byte of padding
+	padding := withBody("y", 5)
+	padding[23] = 1
 
 	testCases := []struct {
 		name string
 		data []byte
+		// wantText is in the error, where the case is about one check of several that could refuse it
+		wantText string
 	}{
 		{name: "cut short", data: valid[:len(valid)-2]},
 		{name: "a byte order that is none", data: append([]byte{'X'}, valid[1:]...)},
 		{name: "a body longer than any", data: append(append(append([]byte(nil), valid[:4]...), 0xff, 0xff, 0xff, 0x7f), valid[8:]...)},
-		{name: "a body the signature does not cover", data: withSignature("u")},
+		{name: "a body the signature does not cover", data: withBody("y", 5, 6), wantText: "after the body"},
+		{name: "a body shorter than its signature", data: withSignature("u"), wantText: "cut short"},
 		{name: "an unclosed struct", data: withSignature("(s")},
 		{name: "nesting past the limit", data: withSignature(strings.Repeat("a", 70) + "y")},
+		{name: "a string not ended by a NUL", data: withBody("s", 2, 0, 0, 0, 'a', 0, 'X'), wantText: "NUL"},
+		{name: "a string with a NUL in it", data: withBody("s", 2, 0, 0, 0, 'a', 0, 0), wantText: "NUL"},
+		{name: "a signature value that is none", data: withBody("g", 1, '!', 0), wantText: "type"},
+		{name: "a boolean that is neither", data: withBody("b", 2, 0, 0, 0), wantText: "boolean"},
+		{name: "another protocol version", data: version, wantText: "protocol version"},
+		{name: "padding before the body that is not zero", data: padding, wantText: "padding"},
 	}
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			if read, err := ReadMessage(bytes.NewReader(testCase.data)); err == nil {
-				t.Errorf("read %+v", read)
+			read, err := ReadMessage(bytes.NewReader(testCase.data))
+			if err == nil {
+				t.Fatalf("read %+v", read)
+			}
+			if !strings.Contains(err.Error(), testCase.wantText) {
+				t.Errorf("error %v, want one about %q", err, testCase.wantText)
 			}
 		})
 	}
 }
 
 func FuzzReadMessage(f *testing.F) {
-	for _, signature := range []string{"", "s", "uoss", "a(sv)", "ssa(sv)a(sa(sv))"} {
-		data, err := (&Message{Type: TypeSignal, Serial: 1, Fields: map[byte]any{}}).Marshal("")
-		if err == nil {
-			f.Add(append(data, signature...))
-		}
+	seeds := []struct {
+		signature string
+		body      []any
+	}{
+		{},
+		{signature: "s", body: []any{"text"}},
+		{signature: "uoss", body: []any{uint32(7), ObjectPath("/a"), "x.service", "done"}},
+		{signature: "a{sv}", body: []any{[]any{[]any{"A", &Variant{Signature: "u", Value: uint32(1)}}}}},
+		{signature: "ssa(sv)a(sa(sv))", body: []any{"x", "fail", []any{[]any{"Nice", &Variant{Signature: "i", Value: int32(10)}}}, []any{}}},
+		{signature: "nqdb", body: []any{int16(-1), uint16(1), 0.5, true}},
 	}
-	valid, err := (&Message{Type: TypeSignal, Serial: 1, Fields: map[byte]any{FieldMember: "X"}, Body: []any{"text"}}).Marshal("s")
-	if err == nil {
-		f.Add(valid)
+	for _, seed := range seeds {
+		data, err := (&Message{Type: TypeSignal, Serial: 1, Fields: map[byte]any{FieldMember: "X"}, Body: seed.body}).Marshal(seed.signature)
+		if err != nil {
+			f.Fatalf("marshal %q: %v", seed.signature, err)
+		}
+		f.Add(data)
 	}
 
 	f.Fuzz(func(_ *testing.T, data []byte) {
@@ -200,6 +300,9 @@ func TestSessionBusSocket(t *testing.T) {
 	}{
 		{name: "a path", address: "unix:path=/run/user/1000/bus", want: "/run/user/1000/bus"},
 		{name: "a path after a guid and a TCP address", address: "tcp:host=localhost,port=1;unix:guid=00ff,path=/tmp/a%20b", want: "/tmp/a b"},
+		{name: "a path after one that is empty", address: "unix:path=;unix:path=/run/bus", want: "/run/bus"},
+		{name: "a path without a value", address: "unix:path", wantErr: true},
+		{name: "an empty abstract socket", address: "unix:abstract=", wantErr: true},
 		{name: "an abstract socket", address: "unix:abstract=/tmp/dbus-x", want: "@/tmp/dbus-x"},
 		{name: "the runtime directory's bus without an address", runtimeDir: "/run/user/1000", want: "/run/user/1000/bus"},
 		{name: "nothing to go on", wantErr: true},
