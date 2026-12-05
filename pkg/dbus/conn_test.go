@@ -8,18 +8,34 @@ import (
 	"io"
 	"net"
 	"os"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 )
 
 // errFakeBus is a client the fake bus did not expect.
 var errFakeBus = errors.New("the fake bus was not spoken to as a bus")
 
-// sent is a message a fake bus sends, with the signature of its body.
+// sent is a message a fake bus sends, with the signature of its body. A garbled one is sent with a body that does not
+// parse, as the bus passes on what a peer sent without checking the body.
 type sent struct {
 	message   *Message
 	signature string
+	garbled   bool
+}
+
+// garble is current with a body that does not parse: a variant of type z, which is none.
+func garble(current *sent) *sent {
+	current.message.Body = []any{&Variant{Signature: "y", Value: byte(0)}}
+	current.signature = "v"
+	current.garbled = true
+
+	return current
 }
 
 // serveBus is a bus at the far end of conn: it authenticates the client, answers Hello itself as the bus does, and
@@ -54,6 +70,10 @@ func serveBus(conn net.Conn, respond func(request *Message) []*sent) error {
 			data, err := current.message.Marshal(current.signature)
 			if err != nil {
 				return err
+			}
+			if current.garbled {
+				// the body is the variant's signature (its length, y and a NUL) and its byte
+				data[len(data)-3] = 'z'
 			}
 			if _, err := conn.Write(data); err != nil {
 				return err
@@ -154,6 +174,7 @@ func TestCall(t *testing.T) {
 		respond     func(request *Message) []*sent
 		want        string
 		wantError   string
+		wantErr     error
 	}{
 		{
 			name:        "a reply from the peer called",
@@ -213,6 +234,22 @@ func TestCall(t *testing.T) {
 			want: "owner",
 		},
 		{
+			name:        "a message that does not parse is passed over",
+			destination: peer,
+			respond: func(request *Message) []*sent {
+				return []*sent{garble(signal(peer, "Garbled", "")), garble(reply(&Message{Serial: request.Serial + 1}, peer, "")), reply(request, peer, "s", "real")}
+			},
+			want: "real",
+		},
+		{
+			name:        "a reply that does not parse fails the call",
+			destination: peer,
+			respond: func(request *Message) []*sent {
+				return []*sent{garble(reply(request, peer, ""))}
+			},
+			wantErr: ErrMessage,
+		},
+		{
 			name:        "an error reply is an Error",
 			destination: peer,
 			respond: func(request *Message) []*sent {
@@ -228,6 +265,12 @@ func TestCall(t *testing.T) {
 
 			opened := openFake(t, testCase.respond)
 			answer, err := opened.Call(testCase.destination, "/x", "x.Y", "Get", "")
+			if testCase.wantErr != nil {
+				if !errors.Is(err, testCase.wantErr) {
+					t.Fatalf("error %v, want %v", err, testCase.wantErr)
+				}
+				return
+			}
 			if testCase.wantError != "" {
 				replyError, ok := errors.AsType[*Error](err)
 				if !ok || replyError.Name != testCase.wantError || !errors.Is(err, ErrRefused) {
@@ -245,6 +288,106 @@ func TestCall(t *testing.T) {
 	}
 }
 
+func TestCallLeavesOutEmptyFields(t *testing.T) {
+	t.Parallel()
+
+	opened := openFake(t, func(request *Message) []*sent {
+		_, hasInterface := request.Fields[FieldInterface]
+		_, hasDestination := request.Fields[FieldDestination]
+		return []*sent{reply(request, BusName, "bb", hasInterface, hasDestination)}
+	})
+	answer, err := opened.Call("", "/x", "", "Get", "")
+	if err != nil {
+		t.Fatalf("call: %v", err)
+	}
+	if !reflect.DeepEqual(answer.Body, []any{false, false}) {
+		t.Errorf("an interface and a destination sent: %v", answer.Body)
+	}
+}
+
+func TestWaitDropsSignalsBeforeTheOneTaken(t *testing.T) {
+	t.Parallel()
+
+	opened := openFake(t, func(request *Message) []*sent {
+		return []*sent{signal(":1.7", "A", "a"), signal(":1.7", "B", "b"), signal(":1.7", "C", "c"), reply(request, BusName, "")}
+	})
+	if err := opened.AddMatch("type='signal'"); err != nil {
+		t.Fatalf("add match: %v", err)
+	}
+
+	for _, wanted := range []struct{ members, want string }{{members: "B", want: "b"}, {members: "AC", want: "c"}} {
+		read, err := opened.Wait(func(message *Message) bool { return strings.Contains(wanted.members, message.Member()) })
+		if err != nil {
+			t.Fatalf("wait for %s: %v", wanted.members, err)
+		}
+		if got, _ := read.Body[0].(string); got != wanted.want {
+			t.Errorf("waiting for %s took %q, want %q", wanted.members, got, wanted.want)
+		}
+	}
+}
+
+func TestLimitMessages(t *testing.T) {
+	t.Parallel()
+
+	const peer = ":1.7"
+	long := strings.Repeat("x", 1000)
+	opened := openFake(t, func(request *Message) []*sent {
+		switch request.Member() {
+		case "Long":
+			return []*sent{reply(request, peer, "s", long)}
+		default:
+			longHeader := signal(peer, "LongHeader", "")
+			longHeader.message.Fields[FieldPath] = "/" + long
+			return []*sent{signal(peer, "Long", long), longHeader, signal(peer, "Short", "short"), reply(request, peer, "s", "real")}
+		}
+	})
+	opened.LimitMessages(512)
+
+	if _, err := opened.Call(peer, "/x", "x.Y", "Long", ""); !errors.Is(err, ErrMessage) {
+		t.Errorf("a reply past the limit returned %v, want %v", err, ErrMessage)
+	}
+	answer, err := opened.Call(peer, "/x", "x.Y", "Get", "")
+	if err != nil {
+		t.Fatalf("call after a reply past the limit: %v", err)
+	}
+	if got, _ := answer.Body[0].(string); got != "real" {
+		t.Errorf("answer %q, want real", got)
+	}
+	// the signals past the limit, in body or header, were read past and dropped
+	read, err := opened.Wait(func(*Message) bool { return true })
+	if err != nil {
+		t.Fatalf("wait: %v", err)
+	}
+	if read.Member() != "Short" {
+		t.Errorf("waited for any signal and took %s, want Short", read.Member())
+	}
+}
+
+func TestCallKeepsTheLatestSignals(t *testing.T) {
+	t.Parallel()
+
+	opened := openFake(t, func(request *Message) []*sent {
+		var messages []*sent
+		for index := range maxKept + 2 {
+			messages = append(messages, signal(":1.7", "S", strconv.Itoa(index)))
+		}
+		return append(messages, reply(request, BusName, ""))
+	})
+	if err := opened.AddMatch("type='signal'"); err != nil {
+		t.Fatalf("add match: %v", err)
+	}
+	if len(opened.signals) != maxKept {
+		t.Errorf("%d signals kept, want %d", len(opened.signals), maxKept)
+	}
+	read, err := opened.Wait(func(*Message) bool { return true })
+	if err != nil {
+		t.Fatalf("wait: %v", err)
+	}
+	if got, _ := read.Body[0].(string); got != "2" {
+		t.Errorf("the earliest signal kept is %q, want 2", got)
+	}
+}
+
 func TestWait(t *testing.T) {
 	t.Parallel()
 
@@ -254,9 +397,9 @@ func TestWait(t *testing.T) {
 		switch request.Member() {
 		case "AddMatch":
 			// signals read while waiting for a reply are kept for Wait
-			return []*sent{signal(peer, "Early", "first"), reply(request, BusName, "")}
+			return []*sent{garble(signal(peer, "Early", "")), signal(peer, "Early", "first"), reply(request, BusName, "")}
 		case "Go":
-			return []*sent{reply(request, peer, ""), signal(":1.66", "Late", "forged"), signal(peer, "Late", "real")}
+			return []*sent{reply(request, peer, ""), signal(":1.66", "Late", "forged"), garble(signal(peer, "Late", "")), signal(peer, "Late", "real")}
 		default:
 			return []*sent{errorReply(request, BusName, "org.freedesktop.DBus.Error.UnknownMethod", request.Member())}
 		}
@@ -274,8 +417,8 @@ func TestWait(t *testing.T) {
 		member string
 		want   string
 	}{
-		{name: "a signal read during a call", member: "Early", want: "first"},
-		{name: "the first signal match takes, skipping another sender's", member: "Late", want: "real"},
+		{name: "a signal read during a call, past one that does not parse", member: "Early", want: "first"},
+		{name: "the first signal match takes, skipping another sender's and one that does not parse", member: "Late", want: "real"},
 	}
 
 	for _, testCase := range testCases {
@@ -312,6 +455,85 @@ func TestBound(t *testing.T) {
 		cancel()
 		if err := <-read; !errors.Is(err, os.ErrDeadlineExceeded) {
 			t.Errorf("a read on a cancelled bound returned %v, want %v", err, os.ErrDeadlineExceeded)
+		}
+		if stop() {
+			t.Error("undid a bound whose context is done")
+		}
+	})
+}
+
+// deadlineConn records the deadlines set on it.
+type deadlineConn struct {
+	net.Conn
+	mutex     sync.Mutex
+	deadlines []time.Time
+}
+
+func (conn *deadlineConn) SetDeadline(deadline time.Time) error {
+	conn.mutex.Lock()
+	defer conn.mutex.Unlock()
+	conn.deadlines = append(conn.deadlines, deadline)
+
+	return nil
+}
+
+func TestBoundOfAContextDone(t *testing.T) {
+	t.Parallel()
+
+	conn := &deadlineConn{}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	before := time.Now()
+	stop := Bound(ctx, conn)
+
+	// by the time Bound returns, not whenever AfterFunc's goroutine runs
+	conn.mutex.Lock()
+	deadlines := slices.Clone(conn.deadlines)
+	conn.mutex.Unlock()
+	if len(deadlines) == 0 || deadlines[0].IsZero() || deadlines[0].Before(before) {
+		t.Errorf("deadlines %v right after binding a context that is done, want one passed", deadlines)
+	}
+	if stop() {
+		t.Error("undid a bound whose context is done")
+	}
+}
+
+func TestBoundUndone(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		client, server := net.Pipe()
+		defer client.Close()
+		defer server.Close()
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if !Bound(ctx, client)() {
+			t.Fatal("did not undo a bound whose context is not done")
+		}
+
+		read := make(chan error, 1)
+		go func() {
+			_, err := ReadMessage(client)
+			read <- err
+		}()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		select {
+		case err := <-read:
+			t.Fatalf("a read past the undone bound's deadline returned %v", err)
+		default:
+		}
+
+		data, err := (&Message{Type: TypeSignal, Serial: 1, Fields: map[byte]any{FieldMember: "X"}}).Marshal("")
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if _, err := server.Write(data); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		if err := <-read; err != nil {
+			t.Errorf("read: %v", err)
 		}
 	})
 }

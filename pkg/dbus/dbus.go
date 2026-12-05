@@ -4,6 +4,7 @@ package dbus
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/hex"
@@ -86,6 +87,15 @@ const maxMessage = 128 << 20
 // maxDepth is how deeply types may nest: the specification's limit for arrays and structs together.
 const maxDepth = 64
 
+// maxArray is the longest array: the specification's limit.
+const maxArray = 64 << 20
+
+// maxKept is how many of the signals read during calls are kept for Wait: past it, the earliest are dropped.
+const maxKept = 256
+
+// basicTypes are the types a dict entry's key may be.
+const basicTypes = "ybnqiuxtdsogh"
+
 // ObjectPath is a value marshalled as an object path, o. One decodes as a string.
 type ObjectPath string
 
@@ -110,7 +120,8 @@ func splitSignature(signature string) ([]string, error) {
 	return types, nil
 }
 
-// completeType is the length of the complete type a signature starts with.
+// completeType is the length of the complete type a signature starts with. A dict entry is one only as an array's
+// element.
 func completeType(signature string, depth int) (int, error) {
 	if depth > maxDepth {
 		return 0, altshiftErrors.NewWithTrace(fmt.Errorf("%w: types nested too deeply", ErrMessage))
@@ -122,15 +133,15 @@ func completeType(signature string, depth int) (int, error) {
 	case 'y', 'b', 'n', 'q', 'i', 'u', 'x', 't', 'd', 's', 'o', 'g', 'v', 'h':
 		return 1, nil
 	case 'a':
-		length, err := completeType(signature[1:], depth+1)
-		return 1 + length, err
-	case '(', '{':
-		closing := byte(')')
-		if signature[0] == '{' {
-			closing = '}'
+		completeElement := completeType
+		if len(signature) > 1 && signature[1] == '{' {
+			completeElement = dictEntry
 		}
+		length, err := completeElement(signature[1:], depth+1)
+		return 1 + length, err
+	case '(':
 		at := 1
-		for at < len(signature) && signature[at] != closing {
+		for at < len(signature) && signature[at] != ')' {
 			length, err := completeType(signature[at:], depth+1)
 			if err != nil {
 				return 0, err
@@ -144,6 +155,27 @@ func completeType(signature string, depth int) (int, error) {
 	default:
 		return 0, altshiftErrors.NewWithTrace(fmt.Errorf("%w: type %q", ErrMessage, signature[0]))
 	}
+}
+
+// dictEntry is the length of the dict entry a signature starts with: a basic type's key and one complete type's
+// value, in braces.
+func dictEntry(signature string, depth int) (int, error) {
+	if depth > maxDepth {
+		return 0, altshiftErrors.NewWithTrace(fmt.Errorf("%w: types nested too deeply", ErrMessage))
+	}
+	if len(signature) < 4 || strings.IndexByte(basicTypes, signature[1]) < 0 {
+		return 0, altshiftErrors.NewWithTrace(fmt.Errorf("%w: a dict entry without a basic key in %q", ErrMessage, signature))
+	}
+	length, err := completeType(signature[2:], depth+1)
+	if err != nil {
+		return 0, err
+	}
+	end := 2 + length
+	if end >= len(signature) || signature[end] != '}' {
+		return 0, altshiftErrors.NewWithTrace(fmt.Errorf("%w: a dict entry not of one key and one value in %q", ErrMessage, signature))
+	}
+
+	return end + 1, nil
 }
 
 // alignment is the boundary a type's values start on.
@@ -163,7 +195,8 @@ func alignment(signature string) int {
 // encoder marshals values little-endian, aligned from the start of its data, which is where a message or its body
 // starts: both start on an eight-byte boundary.
 type encoder struct {
-	data []byte
+	data  []byte
+	depth int
 }
 
 func (encoder *encoder) align(boundary int) {
@@ -178,7 +211,7 @@ func (encoder *encoder) uint32(value uint32) {
 }
 
 func (encoder *encoder) string(value string) error {
-	if strings.IndexByte(value, 0) >= 0 || len(value) > math.MaxUint32 {
+	if strings.IndexByte(value, 0) >= 0 || uint64(len(value)) > math.MaxUint32 {
 		return altshiftErrors.NewWithTrace(fmt.Errorf("%w: a string with a NUL or too long", ErrMessage))
 	}
 	encoder.uint32(uint32(len(value))) //nolint:gosec // checked above
@@ -199,11 +232,17 @@ func (encoder *encoder) signature(value string) error {
 	return nil
 }
 
-// encode marshals a value as the complete type signature: byte, bool, int32, uint32, int64, uint64, string,
-// ObjectPath, *Variant, []any for an array or a struct.
+// encode marshals a value as the complete type signature: byte, bool, int16, uint16, int32, uint32, int64, uint64,
+// float64, string, ObjectPath, *Variant, []any for an array, a struct or a dict entry, and []byte for an array of
+// bytes as well. Values nest as deeply as a decoder takes them.
 func (encoder *encoder) encode(signature string, value any) error {
 	mismatch := func() error {
 		return altshiftErrors.NewWithTrace(fmt.Errorf("%w: %T as %s", ErrMessage, value, signature))
+	}
+	encoder.depth++
+	defer func() { encoder.depth-- }()
+	if encoder.depth > maxDepth {
+		return altshiftErrors.NewWithTrace(fmt.Errorf("%w: values nested too deeply", ErrMessage))
 	}
 
 	switch signature[0] {
@@ -223,6 +262,20 @@ func (encoder *encoder) encode(signature string, value any) error {
 			number = 1
 		}
 		encoder.uint32(number)
+	case 'n':
+		number, ok := value.(int16)
+		if !ok {
+			return mismatch()
+		}
+		encoder.align(2)
+		encoder.data = binary.LittleEndian.AppendUint16(encoder.data, uint16(number)) //nolint:gosec // two's complement, as the wire carries it
+	case 'q':
+		number, ok := value.(uint16)
+		if !ok {
+			return mismatch()
+		}
+		encoder.align(2)
+		encoder.data = binary.LittleEndian.AppendUint16(encoder.data, number)
 	case 'i':
 		number, ok := value.(int32)
 		if !ok {
@@ -235,18 +288,27 @@ func (encoder *encoder) encode(signature string, value any) error {
 			return mismatch()
 		}
 		encoder.uint32(number)
-	case 'x', 't':
-		var number uint64
-		switch typed := value.(type) {
-		case int64:
-			number = uint64(typed) //nolint:gosec // two's complement, as the wire carries it
-		case uint64:
-			number = typed
-		default:
+	case 'x':
+		number, ok := value.(int64)
+		if !ok {
+			return mismatch()
+		}
+		encoder.align(8)
+		encoder.data = binary.LittleEndian.AppendUint64(encoder.data, uint64(number)) //nolint:gosec // two's complement, as the wire carries it
+	case 't':
+		number, ok := value.(uint64)
+		if !ok {
 			return mismatch()
 		}
 		encoder.align(8)
 		encoder.data = binary.LittleEndian.AppendUint64(encoder.data, number)
+	case 'd':
+		number, ok := value.(float64)
+		if !ok {
+			return mismatch()
+		}
+		encoder.align(8)
+		encoder.data = binary.LittleEndian.AppendUint64(encoder.data, math.Float64bits(number))
 	case 's':
 		text, ok := value.(string)
 		if !ok {
@@ -278,11 +340,19 @@ func (encoder *encoder) encode(signature string, value any) error {
 		}
 		return encoder.encode(wrapped.Signature, wrapped.Value)
 	case 'a':
+		element := signature[1:]
+		if data, ok := value.([]byte); ok && element == "y" {
+			if len(data) > maxArray {
+				return altshiftErrors.NewWithTrace(fmt.Errorf("%w: an array of %d bytes", ErrMessage, len(data)))
+			}
+			encoder.uint32(uint32(len(data))) //nolint:gosec // checked above
+			encoder.data = append(encoder.data, data...)
+			return nil
+		}
 		elements, ok := value.([]any)
 		if !ok {
 			return mismatch()
 		}
-		element := signature[1:]
 		encoder.uint32(0)
 		lengthAt := len(encoder.data) - 4
 		encoder.align(alignment(element))
@@ -292,8 +362,11 @@ func (encoder *encoder) encode(signature string, value any) error {
 				return err
 			}
 		}
-		binary.LittleEndian.PutUint32(encoder.data[lengthAt:], uint32(len(encoder.data)-start)) //nolint:gosec // a message is far shorter
-	case '(':
+		if len(encoder.data)-start > maxArray {
+			return altshiftErrors.NewWithTrace(fmt.Errorf("%w: an array of %d bytes", ErrMessage, len(encoder.data)-start))
+		}
+		binary.LittleEndian.PutUint32(encoder.data[lengthAt:], uint32(len(encoder.data)-start)) //nolint:gosec // checked above
+	case '(', '{':
 		fields, ok := value.([]any)
 		if !ok {
 			return mismatch()
@@ -371,6 +444,9 @@ func (decoder *decoder) string() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if data[length] != 0 || bytes.IndexByte(data[:length], 0) >= 0 {
+		return "", altshiftErrors.NewWithTrace(fmt.Errorf("%w: a string not ended by its one NUL", ErrMessage))
+	}
 
 	return string(data[:length]), nil
 }
@@ -384,12 +460,15 @@ func (decoder *decoder) signature() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if data[length[0]] != 0 || bytes.IndexByte(data[:length[0]], 0) >= 0 {
+		return "", altshiftErrors.NewWithTrace(fmt.Errorf("%w: a signature not ended by its one NUL", ErrMessage))
+	}
 
 	return string(data[:length[0]]), nil
 }
 
-// decode unmarshals a value of the complete type signature, as encode takes it; an object path is a string, and a
-// descriptor (h) the uint32 index it is sent as.
+// decode unmarshals a value of the complete type signature, as encode takes it; an object path is a string, an array
+// of bytes a []byte, and a descriptor (h) the uint32 index it is sent as.
 func (decoder *decoder) decode(signature string) (any, error) {
 	decoder.depth++
 	defer func() { decoder.depth-- }()
@@ -406,13 +485,31 @@ func (decoder *decoder) decode(signature string) (any, error) {
 		return data[0], nil
 	case 'b':
 		number, err := decoder.uint32()
-		return number == 1, err
+		if err != nil {
+			return nil, err
+		}
+		if number > 1 {
+			return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: a boolean of %d", ErrMessage, number))
+		}
+		return number == 1, nil
+	case 'n', 'q':
+		if err := decoder.align(2); err != nil {
+			return nil, err
+		}
+		data, err := decoder.take(2)
+		if err != nil {
+			return nil, err
+		}
+		if signature[0] == 'n' {
+			return int16(decoder.order.Uint16(data)), nil //nolint:gosec // two's complement, as the wire carries it
+		}
+		return decoder.order.Uint16(data), nil
 	case 'i':
 		number, err := decoder.uint32()
 		return int32(number), err //nolint:gosec // two's complement, as the wire carries it
 	case 'u', 'h':
 		return decoder.uint32()
-	case 'x', 't':
+	case 'x', 't', 'd':
 		if err := decoder.align(8); err != nil {
 			return nil, err
 		}
@@ -420,14 +517,24 @@ func (decoder *decoder) decode(signature string) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if signature[0] == 'x' {
+		switch signature[0] {
+		case 'x':
 			return int64(decoder.order.Uint64(data)), nil //nolint:gosec // two's complement, as the wire carries it
+		case 'd':
+			return math.Float64frombits(decoder.order.Uint64(data)), nil
 		}
 		return decoder.order.Uint64(data), nil
 	case 's', 'o':
 		return decoder.string()
 	case 'g':
-		return decoder.signature()
+		value, err := decoder.signature()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := splitSignature(value); err != nil {
+			return nil, err
+		}
+		return value, nil
 	case 'v':
 		inner, err := decoder.signature()
 		if err != nil {
@@ -443,10 +550,17 @@ func (decoder *decoder) decode(signature string) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if length > 64<<20 {
+		if length > maxArray {
 			return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: an array of %d bytes", ErrMessage, length))
 		}
 		element := signature[1:]
+		if element == "y" {
+			data, err := decoder.take(int(length))
+			if err != nil {
+				return nil, err
+			}
+			return bytes.Clone(data), nil
+		}
 		if err := decoder.align(alignment(element)); err != nil {
 			return nil, err
 		}
@@ -582,6 +696,9 @@ func (message *Message) Marshal(signature string) ([]byte, error) {
 		return nil, err
 	}
 	header.align(8)
+	if len(header.data)+len(body.data) > maxMessage {
+		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: a message of %d bytes", ErrMessage, len(header.data)+len(body.data)))
+	}
 
 	return append(header.data, body.data...), nil
 }
@@ -589,9 +706,21 @@ func (message *Message) Marshal(signature string) ([]byte, error) {
 // ReadMessage reads a message whole. A message that is read whole and does not parse leaves the reader at the next
 // one.
 func ReadMessage(reader io.Reader) (*Message, error) {
+	read, _, err := readMessage(reader, maxMessage)
+	if err != nil {
+		return nil, err
+	}
+
+	return read, nil
+}
+
+// readMessage reads a message whole, reporting whether it did, and parses it if it is no longer than limit. Of a
+// message read whole that is longer or whose body does not parse, the header is returned with the error, as far as it
+// parsed and was no longer than limit itself.
+func readMessage(reader io.Reader, limit int64) (*Message, bool, error) {
 	fixed := make([]byte, 16)
 	if _, err := io.ReadFull(reader, fixed); err != nil {
-		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("io read full: %w", err))
+		return nil, false, altshiftErrors.NewWithTrace(fmt.Errorf("io read full: %w", err))
 	}
 	var order binary.ByteOrder
 	switch fixed[0] {
@@ -600,31 +729,73 @@ func ReadMessage(reader io.Reader) (*Message, error) {
 	case 'B':
 		order = binary.BigEndian
 	default:
-		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: byte order %q", ErrMessage, fixed[0]))
+		return nil, false, altshiftErrors.NewWithTrace(fmt.Errorf("%w: byte order %q", ErrMessage, fixed[0]))
 	}
 	bodyLength, fieldsLength := int64(order.Uint32(fixed[4:])), int64(order.Uint32(fixed[12:]))
 	headerLength := (16 + fieldsLength + 7) &^ 7
 	if headerLength+bodyLength > maxMessage {
-		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: %d and %d bytes", ErrMessage, fieldsLength, bodyLength))
+		return nil, false, altshiftErrors.NewWithTrace(fmt.Errorf("%w: %d and %d bytes", ErrMessage, fieldsLength, bodyLength))
 	}
-	// read as it comes rather than as long as the header says, which costs a short message nothing
-	rest, err := io.ReadAll(io.LimitReader(reader, headerLength+bodyLength-16))
+
+	if headerLength+bodyLength > limit {
+		tooLong := altshiftErrors.NewWithTrace(fmt.Errorf("%w: a message of %d bytes, past the limit of %d", ErrMessage, headerLength+bodyLength, limit))
+		var read *Message
+		skipped := headerLength + bodyLength - 16
+		if headerLength <= limit {
+			header, err := readExactly(reader, headerLength-16)
+			if err != nil {
+				return nil, false, err
+			}
+			// a body cut off fails to parse, or is none; the header is what is wanted
+			read, _ = parseMessage(slices.Concat(fixed, header), order, int(headerLength))
+			if read != nil {
+				read.Body = nil
+			}
+			skipped = bodyLength
+		}
+		if _, err := io.CopyN(io.Discard, reader, skipped); err != nil {
+			return nil, false, altshiftErrors.NewWithTrace(fmt.Errorf("io copy n: %w", err))
+		}
+		return read, true, tooLong
+	}
+
+	rest, err := readExactly(reader, headerLength+bodyLength-16)
+	if err != nil {
+		return nil, false, err
+	}
+	read, err := parseMessage(slices.Concat(fixed, rest), order, int(headerLength))
+
+	return read, true, err
+}
+
+// readExactly reads length bytes, as they come rather than as many as a header says, which costs a short message
+// nothing.
+func readExactly(reader io.Reader, length int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(reader, length))
 	if err != nil {
 		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("io read all: %w", err))
 	}
-	if int64(len(rest)) != headerLength+bodyLength-16 {
+	if int64(len(data)) != length {
 		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: cut short", ErrMessage))
 	}
 
-	return parseMessage(slices.Concat(fixed, rest), order, int(headerLength))
+	return data, nil
 }
 
-// parseMessage reads a message's header fields and body.
+// parseMessage reads a message's header fields and body. Of a body that does not parse, the header is returned with
+// the error.
 func parseMessage(data []byte, order binary.ByteOrder, headerLength int) (*Message, error) {
+	if data[3] != 1 {
+		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: protocol version %d", ErrMessage, data[3]))
+	}
 	read := &Message{Type: data[1], Flags: data[2], Serial: order.Uint32(data[8:]), Fields: map[byte]any{}}
 	fieldsDecoder := &decoder{data: data[:headerLength], at: 12, order: order}
 	fields, err := fieldsDecoder.decode("a(yv)")
 	if err != nil {
+		return nil, err
+	}
+	// the padding before the body
+	if err := fieldsDecoder.align(8); err != nil {
 		return nil, err
 	}
 	for _, field := range fields.([]any) { //nolint:forcetypeassert // an array decodes to []any
@@ -637,19 +808,21 @@ func parseMessage(data []byte, order binary.ByteOrder, headerLength int) (*Messa
 	signature := read.Field(FieldSignature)
 	types, err := splitSignature(signature)
 	if err != nil {
-		return nil, err
+		return read, err
 	}
 	bodyDecoder := &decoder{data: data, at: headerLength, order: order}
+	var body []any
 	for _, current := range types {
 		value, err := bodyDecoder.decode(current)
 		if err != nil {
-			return nil, err
+			return read, err
 		}
-		read.Body = append(read.Body, value)
+		body = append(body, value)
 	}
 	if bodyDecoder.at != len(data) {
-		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: %d bytes after the body", ErrMessage, len(data)-bodyDecoder.at))
+		return read, altshiftErrors.NewWithTrace(fmt.Errorf("%w: %d bytes after the body", ErrMessage, len(data)-bodyDecoder.at))
 	}
+	read.Body = body
 
 	return read, nil
 }
@@ -685,7 +858,10 @@ func unixSocket(address string) (string, error) {
 			continue
 		}
 		for pair := range strings.SplitSeq(rest, ",") {
-			key, value, _ := strings.Cut(pair, "=")
+			key, value, found := strings.Cut(pair, "=")
+			if !found || value == "" {
+				continue
+			}
 			unescaped, err := url.PathUnescape(value)
 			if err != nil {
 				return "", altshiftErrors.NewWithTrace(fmt.Errorf("%w: address %q: %w", ErrRefused, address, err))
@@ -704,12 +880,18 @@ func unixSocket(address string) (string, error) {
 
 // Conn is a connection to a message bus. It is for one goroutine: a call reads until its reply, keeping the signals
 // it reads meanwhile for Wait.
+//
+// A message read whole whose body does not parse, or that is longer than the connection's limit (LimitMessages), is
+// dropped, unless it is the reply a call waits for, which fails the call: the bus checks a message's header, but not
+// necessarily its body, so a peer on the bus can send this connection one that does not parse.
 type Conn struct {
 	conn       net.Conn
 	reader     *bufio.Reader
 	serial     uint32
 	uniqueName string
-	// signals are those read while waiting for a reply, for Wait
+	// limit is the longest message parsed
+	limit int64
+	// signals are those read while waiting for a reply, for Wait: the latest maxKept
 	signals []*Message
 }
 
@@ -718,8 +900,9 @@ func Open(conn net.Conn) (*Conn, error) {
 	if conn == nil {
 		return nil, altshiftErrors.NewWithTrace(nil_error.New("conn"))
 	}
-	opened := &Conn{conn: conn, reader: bufio.NewReader(conn)}
-	uid := hex.EncodeToString([]byte(strconv.Itoa(os.Getuid())))
+	opened := &Conn{conn: conn, reader: bufio.NewReader(conn), limit: maxMessage}
+	// the bus checks the identity against the socket's credentials, which are the effective user's
+	uid := hex.EncodeToString([]byte(strconv.Itoa(os.Geteuid())))
 	if _, err := io.WriteString(conn, "\x00AUTH EXTERNAL "+uid+"\r\n"); err != nil {
 		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("conn write: %w", err))
 	}
@@ -745,6 +928,14 @@ func Open(conn net.Conn) (*Conn, error) {
 	return opened, nil
 }
 
+// LimitMessages has messages longer than bytes read past rather than parsed. Parsing makes a value of every element a
+// message carries, which costs several times its length, and any peer on a bus may send a connection signals: one
+// that expects only short messages had better say so. The limit is the specification's, 128 MiB, until it is set,
+// and is never more.
+func (opened *Conn) LimitMessages(bytes int) {
+	opened.limit = min(max(int64(bytes), 16), maxMessage)
+}
+
 // UniqueName is the name the bus gave the connection.
 func (opened *Conn) UniqueName() string {
 	return opened.uniqueName
@@ -759,7 +950,8 @@ func (opened *Conn) Close() error {
 	return nil
 }
 
-// Call calls a method and returns its reply, keeping the signals read meanwhile for Wait. An error reply is an *Error.
+// Call calls a method and returns its reply, keeping the signals read meanwhile for Wait, the latest 256 of them. An
+// error reply is an *Error.
 //
 // A reply is taken from the peer called where the bus lets that be told: a call to a unique name, or to the bus, is
 // answered by that peer alone, or by the bus with an error when it could not deliver it. A call to a well-known name
@@ -770,8 +962,17 @@ func (opened *Conn) Call(destination string, path string, iface string, member s
 	request := &Message{
 		Type:   TypeMethodCall,
 		Serial: opened.serial,
-		Fields: map[byte]any{FieldDestination: destination, FieldPath: path, FieldInterface: iface, FieldMember: member},
+		Fields: map[byte]any{FieldPath: path, FieldMember: member},
 		Body:   arguments,
+	}
+	// both optional, and not to be sent empty
+	if destination != "" {
+		request.Fields[FieldDestination] = destination
+	}
+	method := member
+	if iface != "" {
+		request.Fields[FieldInterface] = iface
+		method = iface + "." + member
 	}
 	data, err := request.Marshal(signature)
 	if err != nil {
@@ -782,11 +983,17 @@ func (opened *Conn) Call(destination string, path string, iface string, member s
 	}
 
 	for {
-		reply, err := ReadMessage(opened.reader)
+		reply, whole, err := readMessage(opened.reader, opened.limit)
 		if err != nil {
+			if whole && (reply == nil || !answers(reply, request)) {
+				continue
+			}
 			return nil, err
 		}
 		if reply.Type == TypeSignal {
+			if len(opened.signals) >= maxKept {
+				opened.signals = slices.Delete(opened.signals, 0, len(opened.signals)-maxKept+1)
+			}
 			opened.signals = append(opened.signals, reply)
 			continue
 		}
@@ -799,7 +1006,7 @@ func (opened *Conn) Call(destination string, path string, iface string, member s
 				text, _ = reply.Body[0].(string)
 			}
 			replyError := &Error{Name: reply.Field(FieldErrorName), Text: text}
-			return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%s.%s: %w", iface, member, replyError), destination, path)
+			return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%s: %w", method, replyError), destination, path)
 		}
 		return reply, nil
 	}
@@ -834,19 +1041,23 @@ func (opened *Conn) AddMatch(rule string) error {
 	return err
 }
 
-// Wait returns the first signal match takes, of those kept and those read after. Anything else read is dropped.
+// Wait returns the first signal match takes, of those kept and those read after, as they came. The signals before it
+// are dropped, as is anything else read.
 func (opened *Conn) Wait(match func(*Message) bool) (*Message, error) {
 	for index, signal := range opened.signals {
 		if match(signal) {
-			opened.signals = slices.Delete(opened.signals, index, index+1)
+			opened.signals = slices.Delete(opened.signals, 0, index+1)
 			return signal, nil
 		}
 	}
 	opened.signals = nil
 
 	for {
-		read, err := ReadMessage(opened.reader)
+		read, whole, err := readMessage(opened.reader, opened.limit)
 		if err != nil {
+			if whole {
+				continue
+			}
 			return nil, err
 		}
 		if read.Type == TypeSignal && match(read) {
@@ -856,11 +1067,24 @@ func (opened *Conn) Wait(match func(*Message) bool) (*Message, error) {
 }
 
 // Bound makes a context's deadline and cancellation the connection's: a call or wait blocked on it then fails. The
-// returned function undoes it.
+// returned function undoes it and reports true, unless ctx is done by then, when it reports false and the connection
+// keeps a deadline that has passed.
 func Bound(ctx context.Context, conn net.Conn) func() bool {
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
+	// AfterFunc would too, but in a goroutine of its own, after what the caller does next
+	if ctx.Err() != nil {
+		_ = conn.SetDeadline(time.Now())
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
 
-	return context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+	return func() bool {
+		if !stop() || ctx.Err() != nil {
+			return false
+		}
+		_ = conn.SetDeadline(time.Time{})
+
+		return true
+	}
 }
