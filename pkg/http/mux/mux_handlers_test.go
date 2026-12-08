@@ -145,6 +145,81 @@ func TestHandleUnmatchedMethod(t *testing.T) {
 	})
 }
 
+// A path whose methods admit different origins: the preflight answers for the method asked about
+// alone, so that a browser caches no other method for the origin and sends it without a preflight
+// its own parser would refuse.
+func TestHandleUnmatchedMethodPreflightMethods(t *testing.T) {
+	t.Parallel()
+
+	const servicesOrigin = "https://dd.example.com"
+	const adminOrigin = "https://admin.example.com"
+
+	admitting := func(method string, origins ...string) *endpointPkg.Endpoint {
+		return &endpointPkg.Endpoint{
+			Path:   "/account",
+			Method: method,
+			CorsParser: request_parser.New(func(request *http.Request) (*altshiftHttpTypes.CorsConfiguration, *muxResponseError.ResponseError) {
+				origin := request.Header.Get("Origin")
+				for _, admitted := range origins {
+					if origin == admitted {
+						return &altshiftHttpTypes.CorsConfiguration{Origin: origin, Credentials: true}, nil
+					}
+				}
+				return nil, nil
+			}),
+		}
+	}
+	methodToEndpoint := map[string]*endpointPkg.Endpoint{
+		http.MethodPost:   admitting(http.MethodPost, servicesOrigin),
+		http.MethodGet:    admitting(http.MethodGet, adminOrigin),
+		http.MethodPatch:  admitting(http.MethodPatch, adminOrigin),
+		http.MethodDelete: admitting(http.MethodDelete, adminOrigin),
+	}
+
+	testCases := []struct {
+		name        string
+		origin      string
+		method      string
+		wantOrigin  string
+		wantMethods string
+	}{
+		{name: "the services, for the method they may use", origin: servicesOrigin, method: http.MethodPost, wantOrigin: servicesOrigin, wantMethods: "POST"},
+		{name: "the services, for a method they may not", origin: servicesOrigin, method: http.MethodPatch},
+		{name: "the services, for another they may not", origin: servicesOrigin, method: http.MethodDelete},
+		{name: "the admin, for a method it may use", origin: adminOrigin, method: http.MethodDelete, wantOrigin: adminOrigin, wantMethods: "DELETE"},
+		{name: "the admin, for reading", origin: adminOrigin, method: http.MethodGet, wantOrigin: adminOrigin, wantMethods: "GET, HEAD"},
+		{name: "the admin, for the method it may not use", origin: adminOrigin, method: http.MethodPost},
+		{name: "a method the path does not have", origin: adminOrigin, method: http.MethodPut},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodOptions, "/account", nil)
+			request.Header.Set("Origin", testCase.origin)
+			request.Header.Set("Access-Control-Request-Method", testCase.method)
+
+			response, responseError := handleUnmatchedMethod(request, request.Header, methodToEndpoint)
+			if responseError != nil {
+				t.Fatalf("%s: unexpected error: %#v", testCase.name, responseError)
+			}
+			if response == nil {
+				t.Fatalf("%s: no response", testCase.name)
+			}
+			if got := headerValue(response.Headers, "Access-Control-Allow-Origin"); got != testCase.wantOrigin {
+				t.Errorf("%s: Allow-Origin = %q, want %q", testCase.name, got, testCase.wantOrigin)
+			}
+			if got := headerValue(response.Headers, "Access-Control-Allow-Methods"); got != testCase.wantMethods {
+				t.Errorf("%s: Allow-Methods = %q, want %q", testCase.name, got, testCase.wantMethods)
+			}
+			if got := headerValue(response.Headers, "Allow"); got != "DELETE, GET, HEAD, OPTIONS, PATCH, POST" {
+				t.Errorf("%s: Allow = %q", testCase.name, got)
+			}
+		})
+	}
+}
+
 func TestEndpointCorsHeaderEntries(t *testing.T) {
 	t.Parallel()
 
