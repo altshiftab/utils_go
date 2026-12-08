@@ -316,12 +316,15 @@ func (bm *baseMux) ServeHttpWithCallback(
 				}
 
 				if err := responseWriter.WriteResponse(request.Context(), response, acceptEncoding); err != nil {
+					// The status and the size, never the response: its body is whatever the service
+					// answered, which the HTTP context's body masks cover and an error's values do not.
 					responseErrorHandler(
 						altshiftHttpContext.WithHttpContextValue(request.Context(), httpContext),
 						&muxTypesResponseError.ResponseError{
 							ServerError: altshiftErrors.New(
 								fmt.Errorf("write response: %w", err),
-								response,
+								response.StatusCode,
+								len(response.Body),
 							),
 						},
 						responseWriter,
