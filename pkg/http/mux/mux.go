@@ -557,12 +557,6 @@ func handleUnmatchedMethod(
 
 			for _, corsEndpoint := range corsEndpoints {
 				method := strings.ToUpper(corsEndpoint.Method)
-
-				corsConfiguration.Methods = append(corsConfiguration.Methods, strings.ToUpper(method))
-				if method == http.MethodGet {
-					corsConfiguration.Methods = append(corsConfiguration.Methods, http.MethodHead)
-				}
-
 				if method != accessControlRequestMethod {
 					continue
 				}
@@ -589,6 +583,16 @@ func handleUnmatchedMethod(
 				corsConfiguration.Headers = endpointCorsConfiguration.Headers
 				corsConfiguration.Credentials = endpointCorsConfiguration.Credentials
 				corsConfiguration.MaxAge = endpointCorsConfiguration.MaxAge
+
+				// The preflight answers for the method it asks about, as that method's parser
+				// allows, and no other. A browser caches every method listed for the origin, the
+				// URL and the credentials mode, and sends any of them later without a preflight of
+				// its own, so a method at the path whose parser refuses the origin would be sent
+				// with the user's cookies on the strength of another method's parser.
+				corsConfiguration.Methods = []string{method}
+				if method == http.MethodGet {
+					corsConfiguration.Methods = append(corsConfiguration.Methods, http.MethodHead)
+				}
 			}
 
 			if origin := corsConfiguration.Origin; origin != "" {

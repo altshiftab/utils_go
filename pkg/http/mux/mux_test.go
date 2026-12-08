@@ -620,7 +620,7 @@ func TestMux(t *testing.T) {
 				Path:               "/cors",
 				ExpectedStatusCode: http.StatusNoContent,
 				ExpectedHeaders: [][2]string{
-					{"Access-Control-Allow-Methods", "GET, HEAD, POST"},
+					{"Access-Control-Allow-Methods", "POST"},
 					{"Access-Control-Allow-Origin", "*"},
 					{"Access-Control-Allow-Credentials", "true"},
 					{"Access-Control-Allow-Headers", "X-Custom-Header-3, X-Custom-Header-4"},
