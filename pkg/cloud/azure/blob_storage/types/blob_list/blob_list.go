@@ -3,6 +3,7 @@ package blob_list
 
 import (
 	"encoding/xml"
+	"strings"
 )
 
 // EnumerationResults is one page of a listing.
@@ -51,7 +52,10 @@ type MetadataItem struct {
 	Value   string `xml:",chardata"`
 }
 
-// Map returns the metadata by name.
+// Map returns the metadata by name, in lower case, as GetBlob gives it. The service keeps a name in
+// the case it was sent in, which net/http's header canonicalization changes on the way
+// (x-ms-meta-version_id goes as X-Ms-Meta-Version_id, and is kept as Version_id), and compares
+// names regardless of case.
 func (m *Metadata) Map() map[string]string {
 	if m == nil {
 		return nil
@@ -60,7 +64,7 @@ func (m *Metadata) Map() map[string]string {
 	values := make(map[string]string, len(m.Items))
 	for _, item := range m.Items {
 		if item != nil {
-			values[item.XMLName.Local] = item.Value
+			values[strings.ToLower(item.XMLName.Local)] = item.Value
 		}
 	}
 

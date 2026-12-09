@@ -27,6 +27,7 @@ func TestDecode(t *testing.T) {
       </Properties>
       <Metadata>
         <ciphertextsha256>ab12</ciphertextsha256>
+        <Version_id>2026-11-19T00:31:02.1234567Z</Version_id>
       </Metadata>
     </Blob>
   </Blobs>
@@ -54,6 +55,8 @@ func TestDecode(t *testing.T) {
 		{name: "retention", got: blob.Properties.ImmutabilityPolicyUntilDate, want: "Fri, 18 Dec 2026 00:31:02 GMT"},
 		{name: "retention mode", got: blob.Properties.ImmutabilityPolicyMode, want: "unlocked"},
 		{name: "metadata", got: blob.Metadata.Map()["ciphertextsha256"], want: "ab12"},
+		// Kept by the service in the case net/http's canonicalization sent it in.
+		{name: "metadata sent canonicalized", got: blob.Metadata.Map()["version_id"], want: "2026-11-19T00:31:02.1234567Z"},
 	}
 	for _, testCase := range testCases {
 		if testCase.got != testCase.want {
