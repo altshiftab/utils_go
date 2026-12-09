@@ -130,7 +130,7 @@ func (c *Client) LatestCommit(
 
 	urlString := u.String()
 
-	commits, err := rest.GetJson[[]*commit.Commit](ctx, urlString, append(c.config.FetchOptions, options...))
+	commits, err := rest.GetJson[[]*commit.Commit](ctx, urlString, slices.Concat(c.config.FetchOptions, options))
 	if err != nil {
 		return nil, fmt.Errorf("get json: %w", err)
 	}
@@ -169,7 +169,7 @@ func (c *Client) Tree(
 
 	urlString := c.repositoryUrl(owner, repo, "git", "trees", treeSha).String()
 
-	value, err := rest.GetJson[tree.Tree](ctx, urlString, append(c.config.FetchOptions, options...))
+	value, err := rest.GetJson[tree.Tree](ctx, urlString, slices.Concat(c.config.FetchOptions, options))
 	if err != nil {
 		return nil, fmt.Errorf("get json: %w", err)
 	}
@@ -197,7 +197,7 @@ func (c *Client) Blob(
 
 	urlString := c.repositoryUrl(owner, repo, "git", "blobs", fileSha).String()
 
-	value, err := rest.GetJson[blob.Blob](ctx, urlString, append(c.config.FetchOptions, options...))
+	value, err := rest.GetJson[blob.Blob](ctx, urlString, slices.Concat(c.config.FetchOptions, options))
 	if err != nil {
 		return nil, fmt.Errorf("get json: %w", err)
 	}
@@ -230,7 +230,7 @@ func (c *Client) CommitArchive(
 	u.Path += "/" + owner + "/" + repo + "/archive/" + reference + ".zip"
 	urlString := u.String()
 
-	_, body, err := altshiftHttpUtils.Fetch(ctx, urlString, append(c.config.FetchOptions, options...)...)
+	_, body, err := altshiftHttpUtils.Fetch(ctx, urlString, slices.Concat(c.config.FetchOptions, options)...)
 	if err != nil {
 		return nil, altshiftErrors.New(fmt.Errorf("fetch: %w", err), urlString)
 	}

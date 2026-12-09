@@ -79,7 +79,7 @@ func (c *Client) InsertBucket(ctx context.Context, project string, bucketConfig 
 	u.RawQuery = url.Values{"project": {project}}.Encode()
 	urlString := u.String()
 
-	options = append(append(c.config.FetchOptions, options...), fetch_config.WithMethod(http.MethodPost))
+	options = slices.Concat(c.config.FetchOptions, options, []fetch_config.Option{fetch_config.WithMethod(http.MethodPost)})
 	_, createdBucket, err := altshiftHttpUtils.FetchJsonWithBody[*bucket.Bucket](ctx, urlString, bucketConfig, options...)
 	if err != nil {
 		return nil, altshiftErrors.New(fmt.Errorf("fetch json with body: %w", err), urlString)
@@ -111,7 +111,7 @@ func (c *Client) PatchBucket(ctx context.Context, bucketName string, bucketConfi
 	u.Path += "b/" + bucketName
 	urlString := u.String()
 
-	options = append(append(c.config.FetchOptions, options...), fetch_config.WithMethod(http.MethodPatch))
+	options = slices.Concat(c.config.FetchOptions, options, []fetch_config.Option{fetch_config.WithMethod(http.MethodPatch)})
 	_, patchedBucket, err := altshiftHttpUtils.FetchJsonWithBody[*bucket.Bucket](ctx, urlString, bucketConfig, options...)
 	if err != nil {
 		return nil, altshiftErrors.New(fmt.Errorf("fetch json with body: %w", err), urlString)
@@ -146,7 +146,7 @@ func (c *Client) PatchObject(ctx context.Context, bucketName string, objectName 
 	u.Path += "b/" + bucketName + "/o/" + objectName
 	urlString := u.String()
 
-	options = append(append(c.config.FetchOptions, options...), fetch_config.WithMethod(http.MethodPatch))
+	options = slices.Concat(c.config.FetchOptions, options, []fetch_config.Option{fetch_config.WithMethod(http.MethodPatch)})
 	_, patchedObject, err := altshiftHttpUtils.FetchJsonWithBody[*object.Object](ctx, urlString, objectConfig, options...)
 	if err != nil {
 		return nil, altshiftErrors.New(fmt.Errorf("fetch json with body: %w", err), urlString)
@@ -177,7 +177,7 @@ func (c *Client) GetObject(ctx context.Context, bucketName string, objectName st
 	u.Path += "b/" + bucketName + "/o/" + objectName
 	urlString := u.String()
 
-	options = append(c.config.FetchOptions, options...)
+	options = slices.Concat(c.config.FetchOptions, options)
 	_, obj, err := altshiftHttpUtils.FetchJson[*object.Object](ctx, urlString, options...)
 	if err != nil {
 		return nil, altshiftErrors.New(fmt.Errorf("fetch json: %w", err), urlString)
@@ -209,7 +209,7 @@ func (c *Client) DownloadObject(ctx context.Context, bucketName string, objectNa
 	u.RawQuery = url.Values{"alt": {"media"}}.Encode()
 	urlString := u.String()
 
-	options = append(c.config.FetchOptions, options...)
+	options = slices.Concat(c.config.FetchOptions, options)
 	_, responseBody, err := altshiftHttpUtils.Fetch(ctx, urlString, options...)
 	if err != nil {
 		return nil, altshiftErrors.New(fmt.Errorf("fetch: %w", err), urlString)
@@ -272,7 +272,7 @@ func (c *Client) ListObjects(ctx context.Context, bucketName string, query url.V
 	}
 	urlString := u.String()
 
-	options = append(c.config.FetchOptions, options...)
+	options = slices.Concat(c.config.FetchOptions, options)
 	_, list, err := altshiftHttpUtils.FetchJson[*object_list.ObjectList](ctx, urlString, options...)
 	if err != nil {
 		return nil, altshiftErrors.New(fmt.Errorf("fetch json: %w", err), urlString)
@@ -303,7 +303,7 @@ func (c *Client) DeleteObject(ctx context.Context, bucketName string, objectName
 	u.Path += "b/" + bucketName + "/o/" + objectName
 	urlString := u.String()
 
-	options = append(append(c.config.FetchOptions, options...), fetch_config.WithMethod(http.MethodDelete))
+	options = slices.Concat(c.config.FetchOptions, options, []fetch_config.Option{fetch_config.WithMethod(http.MethodDelete)})
 	_, _, err := altshiftHttpUtils.Fetch(ctx, urlString, options...)
 	if err != nil {
 		return altshiftErrors.New(fmt.Errorf("fetch: %w", err), urlString)
@@ -405,7 +405,7 @@ func (c *Client) CopyObject(
 	u.Path += source + "/copyTo/" + destination
 	urlString := u.String()
 
-	options = append(append(c.config.FetchOptions, options...), fetch_config.WithMethod(http.MethodPost))
+	options = slices.Concat(c.config.FetchOptions, options, []fetch_config.Option{fetch_config.WithMethod(http.MethodPost)})
 
 	_, copiedObject, err := altshiftHttpUtils.FetchJson[*object.Object](ctx, urlString, options...)
 	if err != nil {
@@ -506,13 +506,16 @@ func (c *Client) insertObject(ctx context.Context, bucketName string, metadata *
 	u.RawQuery = query.Encode()
 	urlString := u.String()
 
-	options = append(
-		append(c.config.FetchOptions, options...),
-		fetch_config.WithMethod(http.MethodPost),
-		fetch_config.WithBody(buf.Bytes()),
-		fetch_config.WithHeaders(map[string]string{
-			"Content-Type": "multipart/related; boundary=" + writer.Boundary(),
-		}),
+	options = slices.Concat(
+		c.config.FetchOptions,
+		options,
+		[]fetch_config.Option{
+			fetch_config.WithMethod(http.MethodPost),
+			fetch_config.WithBody(buf.Bytes()),
+			fetch_config.WithHeaders(map[string]string{
+				"Content-Type": "multipart/related; boundary=" + writer.Boundary(),
+			}),
+		},
 	)
 
 	_, insertedObject, err := altshiftHttpUtils.FetchJson[*object.Object](ctx, urlString, options...)

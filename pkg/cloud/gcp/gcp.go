@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/gcp_config"
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/types/credentials_file"
@@ -72,10 +73,7 @@ func (c *Client) GetIdToken(ctx context.Context, audience string, options ...fet
 	identityUrl.RawQuery = url.Values{"audience": {audience}}.Encode()
 
 	identityUrlString := identityUrl.String()
-	options = append(
-		append(c.config.FetchOptions, fetch_config.WithHeaders(map[string]string{metadataFlavorHeader: metadataFlavorGoogle})),
-		options...,
-	)
+	options = slices.Concat(c.config.FetchOptions, []fetch_config.Option{fetch_config.WithHeaders(map[string]string{metadataFlavorHeader: metadataFlavorGoogle})}, options)
 	_, responseBody, err := altshiftHttpUtils.Fetch(
 		ctx,
 		identityUrlString,
@@ -100,10 +98,7 @@ func (c *Client) GetServiceAccountEmail(ctx context.Context, options ...fetch_co
 	requestUrl.Path += "/instance/service-accounts/default/email"
 
 	urlString := requestUrl.String()
-	options = append(
-		append(c.config.FetchOptions, fetch_config.WithHeaders(map[string]string{metadataFlavorHeader: metadataFlavorGoogle})),
-		options...,
-	)
+	options = slices.Concat(c.config.FetchOptions, []fetch_config.Option{fetch_config.WithHeaders(map[string]string{metadataFlavorHeader: metadataFlavorGoogle})}, options)
 	_, responseBody, err := altshiftHttpUtils.Fetch(
 		ctx,
 		urlString,
@@ -125,10 +120,7 @@ func (c *Client) GetProjectId(ctx context.Context, options ...fetch_config.Optio
 	requestUrl.Path += "/project/project-id"
 
 	urlString := requestUrl.String()
-	options = append(
-		append(c.config.FetchOptions, fetch_config.WithHeaders(map[string]string{metadataFlavorHeader: metadataFlavorGoogle})),
-		options...,
-	)
+	options = slices.Concat(c.config.FetchOptions, []fetch_config.Option{fetch_config.WithHeaders(map[string]string{metadataFlavorHeader: metadataFlavorGoogle})}, options)
 	_, responseBody, err := altshiftHttpUtils.Fetch(
 		ctx,
 		urlString,
@@ -206,21 +198,21 @@ func (c *Client) FindDefaultCredentials(ctx context.Context, scopes []string, op
 		if err != nil {
 			return nil, altshiftErrors.NewWithTrace(fmt.Errorf("os read file: %w", err), envPath)
 		}
-		options = append(c.config.FetchOptions, options...)
+		options = slices.Concat(c.config.FetchOptions, options)
 		return c.credentialsFileTokenSource(ctx, data, scopes, options...)
 	}
 
 	// 2. Well-known file.
 	if wellKnownPath := wellKnownCredentialsPath(); wellKnownPath != "" {
 		if data, err := os.ReadFile(wellKnownPath); err == nil {
-			options = append(c.config.FetchOptions, options...)
+			options = slices.Concat(c.config.FetchOptions, options)
 			return c.credentialsFileTokenSource(ctx, data, scopes, options...)
 		}
 	}
 
 	// 3. Metadata server.
 	if metadataBaseUrl := c.metadataBaseUrl; metadataBaseUrl != nil {
-		options = append(c.config.FetchOptions, options...)
+		options = slices.Concat(c.config.FetchOptions, options)
 		metadataTokenSource, err := metadata_token_source.New(ctx, c.metadataBaseUrl, scopes, options...)
 		if err != nil {
 			return nil, altshiftErrors.NewWithTrace(fmt.Errorf("metadata token source new: %w", err))

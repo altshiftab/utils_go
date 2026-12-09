@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -161,7 +162,7 @@ func (client *Client) CreateTask(
 		created.Name = parent + "/tasks/" + taskId
 	}
 
-	options = append(append(client.config.FetchOptions, options...), fetch_config.WithMethod(http.MethodPost))
+	options = slices.Concat(client.config.FetchOptions, options, []fetch_config.Option{fetch_config.WithMethod(http.MethodPost)})
 
 	_, response, err := altshiftHttpUtils.FetchJsonWithBody[*task.Task](
 		ctx,
@@ -200,7 +201,7 @@ func (client *Client) GetTask(
 		return nil, fmt.Errorf("resource url: %w", err)
 	}
 
-	options = append(client.config.FetchOptions, options...)
+	options = slices.Concat(client.config.FetchOptions, options)
 
 	_, response, err := altshiftHttpUtils.FetchJson[*task.Task](ctx, urlString, options...)
 	if err != nil {
@@ -231,7 +232,7 @@ func (client *Client) DeleteTask(
 		return fmt.Errorf("resource url: %w", err)
 	}
 
-	options = append(append(client.config.FetchOptions, options...), fetch_config.WithMethod(http.MethodDelete))
+	options = slices.Concat(client.config.FetchOptions, options, []fetch_config.Option{fetch_config.WithMethod(http.MethodDelete)})
 
 	if _, _, err := altshiftHttpUtils.FetchJson[struct{}](ctx, urlString, options...); err != nil {
 		return altshiftErrors.New(fmt.Errorf("fetch json: %w", err), urlString)
@@ -263,7 +264,7 @@ func (client *Client) ListTasks(
 		return nil, fmt.Errorf("resource url: %w", err)
 	}
 
-	fetchOptions := append(client.config.FetchOptions, options...)
+	fetchOptions := slices.Concat(client.config.FetchOptions, options)
 
 	var tasks []*task.Task
 	pageToken := ""

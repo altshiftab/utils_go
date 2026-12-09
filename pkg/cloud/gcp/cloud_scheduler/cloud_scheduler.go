@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -130,7 +131,7 @@ func (client *Client) CreateJob(
 	created := *newJob
 	created.Name = parent + "/jobs/" + jobId
 
-	options = append(append(client.config.FetchOptions, options...), fetch_config.WithMethod(http.MethodPost))
+	options = slices.Concat(client.config.FetchOptions, options, []fetch_config.Option{fetch_config.WithMethod(http.MethodPost)})
 	_, response, err := altshiftHttpUtils.FetchJsonWithBody[*job.Job](ctx, urlString, &created, options...)
 	if err != nil {
 		return nil, altshiftErrors.New(fmt.Errorf("fetch json with body: %w", err), urlString)
@@ -157,7 +158,7 @@ func (client *Client) GetJob(
 		return nil, fmt.Errorf("resource url: %w", err)
 	}
 
-	options = append(client.config.FetchOptions, options...)
+	options = slices.Concat(client.config.FetchOptions, options)
 	_, response, err := altshiftHttpUtils.FetchJson[*job.Job](ctx, urlString, options...)
 	if err != nil {
 		return nil, altshiftErrors.New(fmt.Errorf("fetch json: %w", err), urlString)
@@ -192,7 +193,7 @@ func (client *Client) ListJobs(
 		return nil, fmt.Errorf("resource url: %w", err)
 	}
 
-	fetchOptions := append(client.config.FetchOptions, options...)
+	fetchOptions := slices.Concat(client.config.FetchOptions, options)
 
 	var jobs []*job.Job
 	pageToken := ""
@@ -270,7 +271,7 @@ func (client *Client) PatchJob(
 	requestUrl.RawQuery = query.Encode()
 
 	urlString := requestUrl.String()
-	options = append(append(client.config.FetchOptions, options...), fetch_config.WithMethod(http.MethodPatch))
+	options = slices.Concat(client.config.FetchOptions, options, []fetch_config.Option{fetch_config.WithMethod(http.MethodPatch)})
 	_, response, err := altshiftHttpUtils.FetchJsonWithBody[*job.Job](ctx, urlString, updated, options...)
 	if err != nil {
 		return nil, altshiftErrors.New(fmt.Errorf("fetch json with body: %w", err), urlString)
@@ -293,10 +294,7 @@ func (client *Client) DeleteJob(ctx context.Context, name string, options ...fet
 		return fmt.Errorf("resource url: %w", err)
 	}
 
-	options = append(
-		append(client.config.FetchOptions, options...),
-		fetch_config.WithMethod(http.MethodDelete),
-	)
+	options = slices.Concat(client.config.FetchOptions, options, []fetch_config.Option{fetch_config.WithMethod(http.MethodDelete)})
 	if _, _, err := altshiftHttpUtils.Fetch(ctx, urlString, options...); err != nil {
 		return altshiftErrors.New(fmt.Errorf("fetch: %w", err), urlString)
 	}
@@ -337,10 +335,10 @@ func (client *Client) act(
 		return nil, fmt.Errorf("resource url: %w", err)
 	}
 
-	options = append(
-		append(client.config.FetchOptions, options...),
-		fetch_config.WithMethod(http.MethodPost),
-		fetch_config.WithBody([]byte("{}")),
+	options = slices.Concat(
+		client.config.FetchOptions,
+		options,
+		[]fetch_config.Option{fetch_config.WithMethod(http.MethodPost), fetch_config.WithBody([]byte("{}"))},
 	)
 	_, response, err := altshiftHttpUtils.FetchJson[*job.Job](ctx, urlString, options...)
 	if err != nil {

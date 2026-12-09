@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/pubsub/pubsub_config"
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/pubsub/types/acknowledge_request"
@@ -94,7 +95,7 @@ func (c *Client) Pull(
 
 	urlString := c.subscriptionUrl(project, subscription, "pull")
 
-	options = append(append(c.config.FetchOptions, options...), fetch_config.WithMethod(http.MethodPost))
+	options = slices.Concat(c.config.FetchOptions, options, []fetch_config.Option{fetch_config.WithMethod(http.MethodPost)})
 	_, response, err := altshiftHttpUtils.FetchJsonWithBody[*pull_response.Response](
 		ctx,
 		urlString,
@@ -136,10 +137,7 @@ func (c *Client) Acknowledge(
 
 	urlString := c.subscriptionUrl(project, subscription, "acknowledge")
 
-	options = append(
-		append(c.config.FetchOptions, options...),
-		fetch_config.WithMethod(http.MethodPost),
-	)
+	options = slices.Concat(c.config.FetchOptions, options, []fetch_config.Option{fetch_config.WithMethod(http.MethodPost)})
 	if _, _, err := altshiftHttpUtils.FetchJsonWithBody[*struct{}](
 		ctx,
 		urlString,
@@ -183,7 +181,7 @@ func (c *Client) Publish(
 	u.Path += "projects/" + project + "/topics/" + topic + ":publish"
 	urlString := u.String()
 
-	options = append(append(c.config.FetchOptions, options...), fetch_config.WithMethod(http.MethodPost))
+	options = slices.Concat(c.config.FetchOptions, options, []fetch_config.Option{fetch_config.WithMethod(http.MethodPost)})
 	_, response, err := altshiftHttpUtils.FetchJsonWithBody[*publish_response.Response](ctx, urlString, request, options...)
 	if err != nil {
 		return nil, altshiftErrors.New(fmt.Errorf("fetch json with body: %w", err), urlString)

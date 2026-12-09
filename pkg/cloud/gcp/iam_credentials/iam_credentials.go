@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/iam_credentials/iam_credentials_config"
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/iam_credentials/types/sign_blob_request"
@@ -64,7 +65,7 @@ func (c *Client) SignBlob(ctx context.Context, serviceAccountEmail string, paylo
 
 	body := &sign_blob_request.Request{Payload: base64.StdEncoding.EncodeToString(payload)}
 
-	options = append(append(c.config.FetchOptions, options...), fetch_config.WithMethod(http.MethodPost))
+	options = slices.Concat(c.config.FetchOptions, options, []fetch_config.Option{fetch_config.WithMethod(http.MethodPost)})
 	_, response, err := altshiftHttpUtils.FetchJsonWithBody[*sign_blob_response.Response](ctx, urlString, body, options...)
 	if err != nil {
 		return nil, altshiftErrors.New(fmt.Errorf("fetch json with body: %w", err), urlString)
@@ -105,7 +106,7 @@ func (c *Client) SignJwt(ctx context.Context, serviceAccountEmail string, payloa
 
 	body := &sign_jwt_request.Request{Payload: payload}
 
-	options = append(append(c.config.FetchOptions, options...), fetch_config.WithMethod(http.MethodPost))
+	options = slices.Concat(c.config.FetchOptions, options, []fetch_config.Option{fetch_config.WithMethod(http.MethodPost)})
 	_, response, err := altshiftHttpUtils.FetchJsonWithBody[*sign_jwt_response.Response](ctx, urlString, body, options...)
 	if err != nil {
 		return nil, altshiftErrors.New(fmt.Errorf("fetch json with body: %w", err), urlString)

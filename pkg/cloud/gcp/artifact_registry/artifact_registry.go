@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/artifact_registry/artifact_registry_config"
@@ -91,11 +92,10 @@ func (c *Client) GetManifest(ctx context.Context, name string, reference string,
 	u.Path += name + "/manifests/" + reference
 	urlString := u.String()
 
-	options = append(
-		append(c.config.FetchOptions, fetch_config.WithHeaders(map[string]string{
-			headerAccept: MediaTypeOciManifest,
-		})),
-		options...,
+	options = slices.Concat(
+		c.config.FetchOptions,
+		[]fetch_config.Option{fetch_config.WithHeaders(map[string]string{headerAccept: MediaTypeOciManifest})},
+		options,
 	)
 
 	response, m, err := altshiftHttpUtils.FetchJson[*manifest.Manifest](ctx, urlString, options...)
@@ -137,10 +137,7 @@ func (c *Client) ListReferrers(ctx context.Context, name string, digest string, 
 
 	// The answer is an OCI index, and is asked for as one rather than as the
 	// generic JSON a fetch would otherwise accept.
-	options = append(
-		append(c.config.FetchOptions, fetch_config.WithHeaders(map[string]string{headerAccept: MediaTypeOciIndex})),
-		options...,
-	)
+	options = slices.Concat(c.config.FetchOptions, []fetch_config.Option{fetch_config.WithHeaders(map[string]string{headerAccept: MediaTypeOciIndex})}, options)
 	_, idx, err := altshiftHttpUtils.FetchJson[*index.Index](ctx, urlString, options...)
 	if err != nil {
 		return nil, altshiftErrors.New(fmt.Errorf("fetch json: %w", err), urlString)
@@ -170,7 +167,7 @@ func (c *Client) GetBlob(ctx context.Context, name string, digest string, option
 	u.Path += name + "/blobs/" + digest
 	urlString := u.String()
 
-	options = append(c.config.FetchOptions, options...)
+	options = slices.Concat(c.config.FetchOptions, options)
 	_, responseBody, err := altshiftHttpUtils.Fetch(ctx, urlString, options...)
 	if err != nil {
 		return nil, altshiftErrors.New(fmt.Errorf("fetch: %w", err), urlString)
@@ -204,10 +201,13 @@ func (c *Client) HeadManifest(ctx context.Context, name string, reference string
 	u.Path += name + "/manifests/" + reference
 	urlString := u.String()
 
-	options = append(
-		append(c.config.FetchOptions, options...),
-		fetch_config.WithMethod(http.MethodHead),
-		fetch_config.WithHeaders(map[string]string{headerAccept: manifestAcceptForAnyImageKind}),
+	options = slices.Concat(
+		c.config.FetchOptions,
+		options,
+		[]fetch_config.Option{
+			fetch_config.WithMethod(http.MethodHead),
+			fetch_config.WithHeaders(map[string]string{headerAccept: manifestAcceptForAnyImageKind}),
+		},
 	)
 
 	response, _, err := altshiftHttpUtils.Fetch(ctx, urlString, options...)
@@ -265,7 +265,7 @@ func (c *Client) PutBlob(ctx context.Context, name string, data []byte, options 
 	u.Path += name + "/blobs/uploads/"
 	startUrlString := u.String()
 
-	startOptions := append(append(c.config.FetchOptions, options...), fetch_config.WithMethod(http.MethodPost))
+	startOptions := slices.Concat(c.config.FetchOptions, options, []fetch_config.Option{fetch_config.WithMethod(http.MethodPost)})
 	startResponse, _, err := altshiftHttpUtils.Fetch(ctx, startUrlString, startOptions...)
 	if err != nil {
 		return "", altshiftErrors.New(fmt.Errorf("fetch (start upload): %w", err), startUrlString)
@@ -303,11 +303,14 @@ func (c *Client) PutBlob(ctx context.Context, name string, data []byte, options 
 	locationUrl.RawQuery = query.Encode()
 	finishUrlString := locationUrl.String()
 
-	finishOptions := append(
-		append(c.config.FetchOptions, options...),
-		fetch_config.WithMethod(http.MethodPut),
-		fetch_config.WithBody(data),
-		fetch_config.WithHeaders(map[string]string{"Content-Type": octetStreamContentType}),
+	finishOptions := slices.Concat(
+		c.config.FetchOptions,
+		options,
+		[]fetch_config.Option{
+			fetch_config.WithMethod(http.MethodPut),
+			fetch_config.WithBody(data),
+			fetch_config.WithHeaders(map[string]string{"Content-Type": octetStreamContentType}),
+		},
 	)
 	finishResponse, _, err := altshiftHttpUtils.Fetch(ctx, finishUrlString, finishOptions...)
 	if err != nil {
@@ -364,11 +367,14 @@ func (c *Client) PutManifest(
 	u.Path += name + "/manifests/" + reference
 	urlString := u.String()
 
-	options = append(
-		append(c.config.FetchOptions, options...),
-		fetch_config.WithMethod(http.MethodPut),
-		fetch_config.WithBody(data),
-		fetch_config.WithHeaders(map[string]string{"Content-Type": mediaType}),
+	options = slices.Concat(
+		c.config.FetchOptions,
+		options,
+		[]fetch_config.Option{
+			fetch_config.WithMethod(http.MethodPut),
+			fetch_config.WithBody(data),
+			fetch_config.WithHeaders(map[string]string{"Content-Type": mediaType}),
+		},
 	)
 	response, _, err := altshiftHttpUtils.Fetch(ctx, urlString, options...)
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 
 	"github.com/altshiftab/utils_go/pkg/cloud/internal/rest"
 	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
@@ -84,10 +85,10 @@ func (c *Client) GenerateContent(
 	}
 
 	urlString := c.generateContentUrl(model)
-	options = append(
-		append(c.config.FetchOptions, options...),
-		fetch_config.WithMethod(http.MethodPost),
-		c.apiKeyFetchOption(),
+	options = slices.Concat(
+		c.config.FetchOptions,
+		options,
+		[]fetch_config.Option{fetch_config.WithMethod(http.MethodPost), c.apiKeyFetchOption()},
 	)
 	_, response, err := altshiftHttpUtils.FetchJsonWithBody[*generate_content_response.GenerateContentResponse](
 		ctx,
