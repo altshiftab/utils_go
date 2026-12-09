@@ -2,8 +2,10 @@ package handler
 
 import (
 	"context"
-	"github.com/altshiftab/utils_go/pkg/log/handler/tree"
 	"log/slog"
+	"slices"
+
+	"github.com/altshiftab/utils_go/pkg/log/handler/tree"
 )
 
 type Handler struct {
@@ -46,7 +48,10 @@ func (handler *Handler) WithGroup(name string) slog.Handler {
 	newRoot := handler.root.Clone()
 	newRoot.Merge(handler.stack, slog.Group(name))
 
-	return &Handler{Next: handler.Next, stack: append(handler.stack, name), root: newRoot}
+	// A copy: the parent's stack may have capacity to spare, and two groups derived from one parent
+	// appending into it would share the slot after it, leaving the first with the second's name, a
+	// group its tree does not hold.
+	return &Handler{Next: handler.Next, stack: slices.Concat(handler.stack, []string{name}), root: newRoot}
 }
 
 func New(next slog.Handler) slog.Handler {

@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"log/slog"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -132,5 +133,59 @@ func TestEnabledDelegatesToNext(t *testing.T) {
 	}
 	if !h.Enabled(context.Background(), slog.LevelError) {
 		t.Fatal("expected Error to be enabled at Warn level")
+	}
+}
+
+// nested returns the attributes as a log line holds them under the groups, outermost first.
+func nested(groups []string, attributes map[string]any) map[string]any {
+	for i := len(groups) - 1; i >= 0; i-- {
+		attributes = map[string]any{groups[i]: attributes}
+	}
+	return attributes
+}
+
+// TestWithGroupSiblings derives two groups from one logger and logs with the first after the second
+// is made. Each must keep its own name: a group path the siblings share would log the first under
+// the second's name, or not find it in the first's tree at all.
+func TestWithGroupSiblings(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name   string
+		groups []string
+	}{
+		{name: "no parent group", groups: nil},
+		{name: "one parent group", groups: []string{"a"}},
+		{name: "two parent groups", groups: []string{"a", "b"}},
+		{name: "three parent groups", groups: []string{"a", "b", "c"}},
+		{name: "five parent groups", groups: []string{"a", "b", "c", "d", "e"}},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			buf := &bytes.Buffer{}
+			parent := newTreeLogger(buf, nil)
+			for _, group := range testCase.groups {
+				parent = parent.WithGroup(group)
+			}
+
+			first := parent.WithGroup("first")
+			second := parent.WithGroup("second")
+
+			first.Info("msg", "k", "first")
+			got := parseLog(t, buf)
+			if want := nested(slices.Concat(testCase.groups, []string{"first"}), map[string]any{"k": "first"}); !reflect.DeepEqual(got, want) {
+				t.Fatalf("first sibling: got %#v, want %#v", got, want)
+			}
+
+			buf.Reset()
+			second.Info("msg", "k", "second")
+			got = parseLog(t, buf)
+			if want := nested(slices.Concat(testCase.groups, []string{"second"}), map[string]any{"k": "second"}); !reflect.DeepEqual(got, want) {
+				t.Fatalf("second sibling: got %#v, want %#v", got, want)
+			}
+		})
 	}
 }
