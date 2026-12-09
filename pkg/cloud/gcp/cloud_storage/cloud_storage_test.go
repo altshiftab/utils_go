@@ -14,6 +14,7 @@ import (
 
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/cloud_storage/cloud_storage_config"
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/cloud_storage/types/bucket"
+	"github.com/altshiftab/utils_go/pkg/cloud/gcp/cloud_storage/types/bucket_list"
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/cloud_storage/types/object"
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/cloud_storage/types/object_list"
 	"github.com/altshiftab/utils_go/pkg/http/types/fetch_config"
@@ -267,6 +268,91 @@ func TestDownloadObject_EmptyObjectName(t *testing.T) {
 	_, err := client.DownloadObject(context.Background(), "bucket", "")
 	if err == nil {
 		t.Fatal("expected error for empty object name")
+	}
+}
+
+func TestListBuckets(t *testing.T) {
+	t.Parallel()
+
+	// Two pages of a project's buckets, the second asked for with the first's token.
+	pages := map[string]*bucket_list.BucketList{
+		"": {
+			Kind:          "storage#buckets",
+			Items:         []*bucket.Bucket{{Name: "signals-dd-order-a"}, {Name: "signals-dd-order-b"}},
+			NextPageToken: "page-2",
+		},
+		"page-2": {Kind: "storage#buckets", Items: []*bucket.Bucket{{Name: "signals-dd-order-c"}}},
+	}
+	client := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/storage/v1/b" {
+			t.Errorf("%s %s, want GET /storage/v1/b", r.Method, r.URL.Path)
+		}
+		query := r.URL.Query()
+		if query.Get("project") != "example-project" || query.Get("prefix") != "signals-dd-order-" {
+			t.Errorf("query %q", r.URL.RawQuery)
+		}
+		page, ok := pages[query.Get("pageToken")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.MarshalWrite(w, page); err != nil {
+			t.Errorf("encode: %v", err)
+		}
+	})
+
+	testCases := []struct {
+		name      string
+		project   string
+		query     url.Values
+		ctx       func() context.Context
+		wantNames []string
+		wantToken string
+		wantErr   bool
+	}{
+		{name: "the first page", project: "example-project", query: url.Values{"prefix": {"signals-dd-order-"}}, wantNames: []string{"signals-dd-order-a", "signals-dd-order-b"}, wantToken: "page-2"},
+		{name: "the next page", project: "example-project", query: url.Values{"prefix": {"signals-dd-order-"}, "pageToken": {"page-2"}}, wantNames: []string{"signals-dd-order-c"}},
+		{name: "a project in the query is overridden", project: "example-project", query: url.Values{"prefix": {"signals-dd-order-"}, "project": {"another-project"}}, wantNames: []string{"signals-dd-order-a", "signals-dd-order-b"}, wantToken: "page-2"},
+		{name: "no project", query: url.Values{}, wantErr: true},
+		{name: "a cancelled context", project: "example-project", ctx: func() context.Context {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			return ctx
+		}, wantErr: true},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			if testCase.ctx != nil {
+				ctx = testCase.ctx()
+			}
+			before := url.Values{}
+			for key, value := range testCase.query {
+				before[key] = append([]string(nil), value...)
+			}
+
+			list, err := client.ListBuckets(ctx, testCase.project, testCase.query)
+			if (err != nil) != testCase.wantErr {
+				t.Fatalf("list buckets: %v, want error %t", err, testCase.wantErr)
+			}
+			if testCase.query != nil && testCase.query.Encode() != before.Encode() {
+				t.Errorf("the query was changed to %q", testCase.query.Encode())
+			}
+			if err != nil {
+				return
+			}
+			var names []string
+			for _, item := range list.Items {
+				names = append(names, item.Name)
+			}
+			if strings.Join(names, ",") != strings.Join(testCase.wantNames, ",") || list.NextPageToken != testCase.wantToken {
+				t.Errorf("names %v and token %q, want %v and %q", names, list.NextPageToken, testCase.wantNames, testCase.wantToken)
+			}
+		})
 	}
 }
 

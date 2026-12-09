@@ -20,6 +20,7 @@ import (
 
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/cloud_storage/cloud_storage_config"
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/cloud_storage/types/bucket"
+	"github.com/altshiftab/utils_go/pkg/cloud/gcp/cloud_storage/types/bucket_list"
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/cloud_storage/types/object"
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/cloud_storage/types/object_list"
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/cloud_storage/types/signer"
@@ -215,6 +216,41 @@ func (c *Client) DownloadObject(ctx context.Context, bucketName string, objectNa
 	}
 
 	return responseBody, nil
+}
+
+// ListBuckets lists a page of the buckets in a project. Use the query parameter for prefix,
+// maxResults, pageToken and the other parameters of buckets.list; project is set from the argument,
+// and the query is not changed.
+func (c *Client) ListBuckets(ctx context.Context, project string, query url.Values, options ...fetch_config.Option) (*bucket_list.BucketList, error) {
+	if project == "" {
+		return nil, altshiftErrors.NewWithTrace(empty_error.New("project"))
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("context err: %w", err)
+	}
+
+	values := url.Values{}
+	for key, value := range query {
+		values[key] = slices.Clone(value)
+	}
+	values.Set("project", project)
+
+	u := *c.baseUrl
+	u.Path += "b"
+	u.RawQuery = values.Encode()
+	urlString := u.String()
+
+	_, list, err := altshiftHttpUtils.FetchJson[*bucket_list.BucketList](ctx, urlString, slices.Concat(c.config.FetchOptions, options)...)
+	if err != nil {
+		return nil, altshiftErrors.New(fmt.Errorf("fetch json: %w", err), urlString)
+	}
+
+	if list == nil {
+		return nil, altshiftErrors.NewWithTrace(nil_error.New("list"))
+	}
+
+	return list, nil
 }
 
 // ListObjects lists objects in a bucket. Use the query parameter to specify prefix, delimiter,
