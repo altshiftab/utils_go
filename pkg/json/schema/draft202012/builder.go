@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 
 	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
@@ -272,8 +273,9 @@ func resolveIDs(subSchema, base *schema.Schema, state *resolveState, subData sub
 
 	for name, subsub := range subSchema.Children() {
 		subsubData := subInfo{
-			uri:  subData.uri,
-			name: append(subData.name, name),
+			uri: subData.uri,
+			// A copy, so that siblings do not share the slot after their parent's name.
+			name: slices.Concat(subData.name, []string{name}),
 		}
 		if err := resolveIDs(subsub, base, state, subsubData); err != nil {
 			return err
@@ -374,7 +376,8 @@ func resolveRefs(subSchema *schema.Schema, state *resolveState, subData subInfo)
 
 	for name, subsub := range subSchema.Children() {
 		subsubData := subInfo{
-			name: append(subData.name, name),
+			// A copy, so that siblings do not share the slot after their parent's name.
+			name: slices.Concat(subData.name, []string{name}),
 		}
 		if err := resolveRefs(subsub, state, subsubData); err != nil {
 			return err

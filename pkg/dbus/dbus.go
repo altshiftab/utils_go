@@ -700,7 +700,7 @@ func (message *Message) Marshal(signature string) ([]byte, error) {
 		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: a message of %d bytes", ErrMessage, len(header.data)+len(body.data)))
 	}
 
-	return append(header.data, body.data...), nil
+	return slices.Concat(header.data, body.data), nil
 }
 
 // ReadMessage reads a message whole. A message that is read whole and does not parse leaves the reader at the next
