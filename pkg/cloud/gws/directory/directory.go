@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -54,7 +55,7 @@ func (c *Client) urlString(query url.Values, segments ...string) string {
 }
 
 func (c *Client) fetchOptions(options []fetch_config.Option) []fetch_config.Option {
-	return append(c.config.FetchOptions, options...)
+	return slices.Concat(c.config.FetchOptions, options)
 }
 
 // User operations

@@ -8,6 +8,7 @@ import (
 	"hash/crc32"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/cloud_kms/cloud_kms_config"
@@ -103,7 +104,7 @@ func (c *Client) AsymmetricSign(
 		Digest: &asymmetric_sign_request.Digest{Sha256: base64.StdEncoding.EncodeToString(digest)},
 	}
 
-	options = append(append(c.config.FetchOptions, options...), fetch_config.WithMethod(http.MethodPost))
+	options = slices.Concat(c.config.FetchOptions, options, []fetch_config.Option{fetch_config.WithMethod(http.MethodPost)})
 	_, response, err := altshiftHttpUtils.FetchJsonWithBody[*asymmetric_sign_response.Response](
 		ctx, urlString, body, options...,
 	)
@@ -161,7 +162,7 @@ func (c *Client) AsymmetricDecrypt(
 		CiphertextCrc32c: strconv.FormatUint(uint64(crc32.Checksum(ciphertext, crc32cTable)), 10),
 	}
 
-	options = append(append(c.config.FetchOptions, options...), fetch_config.WithMethod(http.MethodPost))
+	options = slices.Concat(c.config.FetchOptions, options, []fetch_config.Option{fetch_config.WithMethod(http.MethodPost)})
 	_, response, err := altshiftHttpUtils.FetchJsonWithBody[*asymmetric_decrypt_response.Response](
 		ctx, urlString, body, options...,
 	)
@@ -229,7 +230,7 @@ func (c *Client) GetPublicKey(
 
 	urlString := c.keyVersionUrl(keyVersion, "/publicKey")
 
-	options = append(c.config.FetchOptions, options...)
+	options = slices.Concat(c.config.FetchOptions, options)
 	_, publicKey, err := altshiftHttpUtils.FetchJson[*public_key.PublicKey](ctx, urlString, options...)
 	if err != nil {
 		return nil, altshiftErrors.New(fmt.Errorf("fetch json: %w", err), urlString)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 
 	"github.com/altshiftab/utils_go/pkg/cloud/internal/rest"
 	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
@@ -43,7 +44,7 @@ func (c *Client) groupUrl(groupEmail string) string {
 }
 
 func (c *Client) fetchOptions(options []fetch_config.Option) []fetch_config.Option {
-	return append(c.config.FetchOptions, options...)
+	return slices.Concat(c.config.FetchOptions, options)
 }
 
 // Get retrieves a group's settings identified by the group email address.

@@ -3,6 +3,7 @@ package sheets
 import (
 	"context"
 	"net/url"
+	"slices"
 
 	"github.com/altshiftab/utils_go/pkg/cloud/internal/rest"
 	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
@@ -53,7 +54,7 @@ func (c *Client) valuesUrl(spreadsheetId string, valuesRange string, query url.V
 }
 
 func (c *Client) fetchOptions(options []fetch_config.Option) []fetch_config.Option {
-	return append(c.config.FetchOptions, options...)
+	return slices.Concat(c.config.FetchOptions, options)
 }
 
 // GetSpreadsheet retrieves spreadsheet metadata (the sheet list and properties), not cell data.

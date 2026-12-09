@@ -3,6 +3,7 @@ package cloud_asset_inventory
 import (
 	"context"
 	"net/url"
+	"slices"
 
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/cloud_asset_inventory/cloud_asset_inventory_config"
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/cloud_asset_inventory/types/asset_list"
@@ -56,7 +57,7 @@ func (c *Client) ListAssets(ctx context.Context, parent string, query url.Values
 	return rest.GetJson[asset_list.AssetList](
 		ctx,
 		c.urlString(parent+"/assets", query),
-		append(c.config.FetchOptions, options...),
+		slices.Concat(c.config.FetchOptions, options),
 	)
 }
 
@@ -70,6 +71,6 @@ func (c *Client) SearchAllResources(ctx context.Context, scope string, query url
 	return rest.GetJson[resource_search_result_list.ResourceSearchResultList](
 		ctx,
 		c.urlString(scope+":searchAllResources", query),
-		append(c.config.FetchOptions, options...),
+		slices.Concat(c.config.FetchOptions, options),
 	)
 }
