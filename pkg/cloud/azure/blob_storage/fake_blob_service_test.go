@@ -171,10 +171,12 @@ func (s *fakeBlobService) putBlockList(w http.ResponseWriter, r *http.Request, k
 		content = append(content, block...)
 	}
 
+	// Each name kept in the case it arrived in, as the service keeps it: net/http canonicalizes it
+	// on both ends, so x-ms-meta-version_id is kept as Version_id.
 	metadata := map[string]string{}
 	for name, values := range r.Header {
-		if rest, found := strings.CutPrefix(strings.ToLower(name), metadataHeaderPrefix); found && len(values) > 0 {
-			metadata[rest] = values[0]
+		if strings.HasPrefix(strings.ToLower(name), metadataHeaderPrefix) && len(values) > 0 {
+			metadata[name[len(metadataHeaderPrefix):]] = values[0]
 		}
 	}
 
