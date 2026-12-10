@@ -3,6 +3,7 @@ package url_allower
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"testing"
 
 	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
@@ -122,4 +123,137 @@ func TestParse_Scheme(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A domain allowed with its subdomains allows the domain and every name under it, and nothing that
+// merely ends in the same letters. It is what a service names where the hosts under a domain of its
+// own come and go: a login whose tenants each have hosts of their own under one domain.
+func TestParse_DomainsAndSubdomains(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name    string
+		url     string
+		allowed bool
+	}{
+		{name: "the domain itself", url: "https://tenants.example.com/", allowed: true},
+		{name: "a name under it", url: "https://app.tenants.example.com/p", allowed: true},
+		{name: "a name two levels under it", url: "https://dd.0123456789abcdef.tenants.example.com/p", allowed: true},
+		{name: "a name under it in capitals", url: "https://APP.Tenants.EXAMPLE.com/", allowed: true},
+		{name: "a name under it with a port", url: "https://app.tenants.example.com:8443/", allowed: true},
+		{name: "an exact host beside it", url: "https://login.example.com/", allowed: true},
+		{name: "a name under the exact host", url: "https://a.login.example.com/"},
+		{name: "the registered domain above it", url: "https://example.com/"},
+		{name: "a sibling of it", url: "https://status.example.com/"},
+		{name: "a name that merely ends in its letters", url: "https://eviltenants.example.com/"},
+		{name: "the domain as a label of another", url: "https://tenants.example.com.example.org/"},
+		{name: "another site", url: "https://example.org/"},
+		{name: "a name under it over http", url: "http://app.tenants.example.com/"},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			parser := New[stringURL](
+				urlParser(testCase.url),
+				url_allower_config.WithAllowedDomains([]string{"login.example.com"}),
+				url_allower_config.WithAllowedDomainsAndSubdomains([]string{"Tenants.Example.com"}),
+			)
+
+			_, responseError := parser.Parse(&http.Request{})
+			if testCase.allowed && responseError != nil {
+				t.Fatalf("expected %q to be allowed, got %#v", testCase.url, responseError)
+			}
+			if !testCase.allowed && (responseError == nil || responseError.ProblemDetail == nil || responseError.ProblemDetail.Status != http.StatusBadRequest) {
+				t.Fatalf("expected %q to be refused with a 400, got %#v", testCase.url, responseError)
+			}
+		})
+	}
+}
+
+// A config naming only domains with their subdomains is a config naming domains: it does not fall
+// back to allowing every host, as one naming no domains at all does.
+func TestParse_OnlyDomainsAndSubdomains(t *testing.T) {
+	t.Parallel()
+
+	parser := New[stringURL](
+		urlParser("https://example.org/"),
+		url_allower_config.WithAllowedDomainsAndSubdomains([]string{"tenants.example.com"}),
+	)
+	if _, responseError := parser.Parse(&http.Request{}); responseError == nil {
+		t.Fatal("expected a host outside the only domain named to be refused")
+	}
+}
+
+// Validate is the check Parse makes, for a URL a caller has already: allowed is no response error,
+// and anything else the same refusal Parse gives.
+func TestValidate(t *testing.T) {
+	t.Parallel()
+
+	config := url_allower_config.New(url_allower_config.WithAllowedDomainsAndSubdomains([]string{"tenants.example.com"}))
+	// Domains with an "i" in them, which a dotted capital I lower-cases to.
+	sitesConfig := url_allower_config.New(
+		url_allower_config.WithAllowedDomains([]string{"login.sites.example.com"}),
+		url_allower_config.WithAllowedDomainsAndSubdomains([]string{"sites.example.com"}),
+	)
+	registeredConfig := url_allower_config.New(url_allower_config.WithAllowedRegisteredDomains([]string{"example.com"}))
+
+	testCases := []struct {
+		name        string
+		url         *url.URL
+		config      *url_allower_config.Config
+		allowed     bool
+		serverError bool
+	}{
+		{name: "allowed", url: &url.URL{Scheme: "https", Host: "app.tenants.example.com"}, config: config, allowed: true},
+		{name: "another host", url: &url.URL{Scheme: "https", Host: "example.org"}, config: config},
+		{name: "plain http", url: &url.URL{Scheme: "http", Host: "app.tenants.example.com"}, config: config},
+		{name: "allowed by name", url: &url.URL{Scheme: "https", Host: "login.sites.example.com"}, config: sitesConfig, allowed: true},
+		{name: "allowed under a domain", url: &url.URL{Scheme: "https", Host: "app.sites.example.com"}, config: sitesConfig, allowed: true},
+		{name: "allowed in the registered domain", url: &url.URL{Scheme: "https", Host: "app.example.com"}, config: registeredConfig, allowed: true},
+		{name: "a dotted capital i, by name", url: mustParse(t, "https://login.s%C4%B0tes.example.com/"), config: sitesConfig},
+		{name: "a dotted capital i, under a domain", url: mustParse(t, "https://app.s%C4%B0tes.example.com/"), config: sitesConfig},
+		{name: "a dotted capital i, in the registered domain", url: mustParse(t, "https://app.exampl%C4%B0.com/"), config: registeredConfig},
+		{name: "a fullwidth solidus", url: mustParse(t, "https://evil.example%EF%BC%8F.app.tenants.example.com/"), config: config},
+		{name: "a quote", url: &url.URL{Scheme: "https", Host: "evil\".app.tenants.example.com"}, config: config},
+		{name: "a root dot", url: mustParse(t, "https://app.tenants.example.com./"), config: config},
+		{name: "credentials", url: mustParse(t, "https://user:pw@app.tenants.example.com/"), config: config},
+		{name: "an opaque part", url: &url.URL{Scheme: "https", Host: "app.tenants.example.com", Opaque: "//example.org/"}, config: config},
+		{name: "no host", url: mustParse(t, "https:///path"), config: config},
+		{name: "no url", config: config, serverError: true},
+		{name: "no config", url: &url.URL{Scheme: "https", Host: "app.tenants.example.com"}, serverError: true},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			responseError := Validate(testCase.url, testCase.config)
+			switch {
+			case testCase.allowed:
+				if responseError != nil {
+					t.Fatalf("expected allowed, got %#v", responseError)
+				}
+			case testCase.serverError:
+				if responseError == nil || responseError.ServerError == nil {
+					t.Fatalf("expected a server error, got %#v", responseError)
+				}
+			default:
+				if responseError == nil || responseError.ProblemDetail == nil || responseError.ProblemDetail.Status != http.StatusBadRequest {
+					t.Fatalf("expected a 400, got %#v", responseError)
+				}
+			}
+		})
+	}
+}
+
+func mustParse(t *testing.T, value string) *url.URL {
+	t.Helper()
+
+	parsedUrl, err := url.Parse(value)
+	if err != nil {
+		t.Fatalf("url parse %q: %v", value, err)
+	}
+	return parsedUrl
 }

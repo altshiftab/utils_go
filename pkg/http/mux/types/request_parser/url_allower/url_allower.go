@@ -55,15 +55,64 @@ func (p *Parser[T]) Parse(request *http.Request) (*url.URL, *response_error.Resp
 		}
 	}
 
-	config := p.Config
+	if responseError := Validate(parsedUrl, p.Config); responseError != nil {
+		return nil, responseError
+	}
+
+	return parsedUrl, nil
+}
+
+// Validate holds a parsed URL to the config: an https URL, or an http one on localhost where the
+// config allows localhost, whose host is an ASCII host name the config allows, with no credentials
+// and no opaque part. A config naming no domains of any kind allows every host name. It is what Parse holds the URL it reads to, for a caller that has the URL
+// some other way, or answers a URL that is not allowed otherwise than with Parse's 400.
+func Validate(parsedUrl *url.URL, config *url_allower_config.Config) *response_error.ResponseError {
+	if parsedUrl == nil {
+		return &response_error.ResponseError{ServerError: altshiftErrors.NewWithTrace(nil_error.New("url"))}
+	}
 	if config == nil {
-		return nil, &response_error.ResponseError{
+		return &response_error.ResponseError{
 			ServerError: altshiftErrors.NewWithTrace(nil_error.New("url processor config")),
+		}
+	}
+	urlString := parsedUrl.String()
+
+	// The host checked below is what the URL is sent to only where nothing else in it names
+	// another: an opaque part is written out in place of the host, and credentials before it are
+	// read differently by different parsers, and are no part of a destination in any case.
+	if parsedUrl.Opaque != "" || parsedUrl.User != nil {
+		return &response_error.ResponseError{
+			ProblemDetail: problem_detail.New(
+				http.StatusBadRequest,
+				problem_detail_config.WithDetail("The url must name its host and nothing before it."),
+			),
+			ClientError: altshiftErrors.NewWithTrace(
+				fmt.Errorf("%w: url with an opaque part or credentials", altshiftErrors.ErrValidationError),
+				urlString,
+			),
+		}
+	}
+
+	// A host is compared only once it is known to be an ASCII host name. Lower-casing one that is
+	// not maps some letters onto ASCII ones -- "sİgnals" becomes "signals" -- where a browser sent
+	// to it resolves the Punycode of the original, another domain; and other characters a parser
+	// takes in a host (a fullwidth solidus, a quote) make it no name a browser would go to.
+	hostname := parsedUrl.Hostname()
+	if !altshiftNet.IsHostName(hostname) {
+		return &response_error.ResponseError{
+			ProblemDetail: problem_detail.New(
+				http.StatusBadRequest,
+				problem_detail_config.WithDetail("Malformed url hostname; not a host name."),
+			),
+			ClientError: altshiftErrors.NewWithTrace(
+				fmt.Errorf("%w: url hostname %q", altshiftErrors.ErrValidationError, hostname),
+				urlString,
+			),
 		}
 	}
 
 	// Hostnames are case-insensitive; normalize before any comparison.
-	parsedUrlHostname := strings.ToLower(parsedUrl.Hostname())
+	parsedUrlHostname := strings.ToLower(hostname)
 
 	// localhost and any *.localhost subdomain (RFC 6761) resolve to loopback; when
 	// configured to allow localhost, let them through without domain validation.
@@ -81,7 +130,7 @@ func (p *Parser[T]) Parse(request *http.Request) (*url.URL, *response_error.Resp
 	case strings.EqualFold(scheme, "https"):
 	case strings.EqualFold(scheme, "http") && isAllowedLocalhost:
 	default:
-		return nil, &response_error.ResponseError{
+		return &response_error.ResponseError{
 			ProblemDetail: problem_detail.New(
 				http.StatusBadRequest,
 				problem_detail_config.WithDetail("The url scheme is not allowed."),
@@ -96,7 +145,7 @@ func (p *Parser[T]) Parse(request *http.Request) (*url.URL, *response_error.Resp
 	if !isAllowedLocalhost {
 		domainParts := domain_parts.New(parsedUrlHostname)
 		if domainParts == nil {
-			return nil, &response_error.ResponseError{
+			return &response_error.ResponseError{
 				ProblemDetail: problem_detail.New(
 					http.StatusBadRequest,
 					problem_detail_config.WithDetail("Malformed url hostname; not a domain."),
@@ -105,7 +154,7 @@ func (p *Parser[T]) Parse(request *http.Request) (*url.URL, *response_error.Resp
 			}
 		}
 
-		if len(config.AllowedDomains) > 0 || len(config.AllowedRegisteredDomains) > 0 {
+		if len(config.AllowedDomains) > 0 || len(config.AllowedRegisteredDomains) > 0 || len(config.AllowedDomainsAndSubdomains) > 0 {
 			var allowed bool
 
 			registeredDomain := domainParts.RegisteredDomain
@@ -126,12 +175,23 @@ func (p *Parser[T]) Parse(request *http.Request) (*url.URL, *response_error.Resp
 			}
 
 			if !allowed {
-				return nil, &response_error.ResponseError{
+				for _, domain := range config.AllowedDomainsAndSubdomains {
+					domain = strings.ToLower(domain)
+					if domain != "" && (parsedUrlHostname == domain || strings.HasSuffix(parsedUrlHostname, "."+domain)) {
+						allowed = true
+						break
+					}
+				}
+			}
+
+			if !allowed {
+				return &response_error.ResponseError{
 					ClientError: mismatch_error.New(
 						"redirect",
 						config.AllowedRegisteredDomains,
 						registeredDomain,
 						config.AllowedDomains,
+						config.AllowedDomainsAndSubdomains,
 						parsedUrlHostname,
 					),
 					ProblemDetail: problem_detail.New(
@@ -143,7 +203,7 @@ func (p *Parser[T]) Parse(request *http.Request) (*url.URL, *response_error.Resp
 		}
 	}
 
-	return parsedUrl, nil
+	return nil
 }
 
 func New[T urler.StringURLer](requestParser request_parser.RequestParser[T], options ...url_allower_config.Option) *Parser[T] {

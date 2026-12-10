@@ -30,6 +30,35 @@ func IsLocalhost(hostname string) bool {
 		strings.HasSuffix(strings.ToLower(hostname), "."+Localhost)
 }
 
+// IsHostName reports whether name is a host name as it is written in ASCII (RFC 1123): labels of
+// letters, digits and hyphens, joined by dots, none of them empty, longer than 63 or beginning or
+// ending with a hyphen, and 253 in all. An internationalized name counts in its Punycode form
+// only, which is the form a browser resolves; a name with a root dot at the end does not count.
+//
+// It is the check to make before comparing a host to an allowed one. Lower-casing a name that is
+// not ASCII maps some letters onto ASCII ones ("İ" becomes "i"), so a name that compares equal
+// after it may still be one a browser resolves as another domain altogether.
+func IsHostName(name string) bool {
+	if name == "" || len(name) > 253 {
+		return false
+	}
+
+	for label := range strings.SplitSeq(name, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := range len(label) {
+			switch c := label[i]; {
+			case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', c == '-':
+			default:
+				return false
+			}
+		}
+	}
+
+	return true
+}
+
 func SplitAddress(address string) (string, int, error) {
 	ip, portString, err := net.SplitHostPort(address)
 	if err != nil {

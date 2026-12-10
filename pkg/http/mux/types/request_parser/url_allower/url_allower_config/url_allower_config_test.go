@@ -12,7 +12,7 @@ func TestNew(t *testing.T) {
 	if defaults.AllowLocalhost {
 		t.Error("expected AllowLocalhost to default to false")
 	}
-	if len(defaults.AllowedDomains) != 0 || len(defaults.AllowedRegisteredDomains) != 0 {
+	if len(defaults.AllowedDomains) != 0 || len(defaults.AllowedRegisteredDomains) != 0 || len(defaults.AllowedDomainsAndSubdomains) != 0 {
 		t.Errorf("expected empty domain lists by default, got %#v", defaults)
 	}
 
@@ -20,6 +20,7 @@ func TestNew(t *testing.T) {
 		WithAllowLocalhost(true),
 		WithAllowedDomains([]string{"a.example.com"}),
 		WithAllowedRegisteredDomains([]string{"example.com"}),
+		WithAllowedDomainsAndSubdomains([]string{"tenants.example.com"}),
 	)
 	if !config.AllowLocalhost {
 		t.Error("expected AllowLocalhost to be true")
@@ -29,5 +30,8 @@ func TestNew(t *testing.T) {
 	}
 	if !slices.Equal(config.AllowedRegisteredDomains, []string{"example.com"}) {
 		t.Errorf("allowed registered domains = %#v", config.AllowedRegisteredDomains)
+	}
+	if !slices.Equal(config.AllowedDomainsAndSubdomains, []string{"tenants.example.com"}) {
+		t.Errorf("allowed domains and subdomains = %#v", config.AllowedDomainsAndSubdomains)
 	}
 }
