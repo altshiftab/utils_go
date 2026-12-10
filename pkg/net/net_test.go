@@ -3,6 +3,7 @@ package net
 import (
 	"errors"
 	"net"
+	"strings"
 	"testing"
 
 	altshiftNetErrors "github.com/altshiftab/utils_go/pkg/net/errors"
@@ -349,6 +350,52 @@ func TestIsLocalhost(t *testing.T) {
 
 			if got := IsLocalhost(testCase.hostname); got != testCase.expected {
 				t.Errorf("is localhost: got %t, want %t", got, testCase.expected)
+			}
+		})
+	}
+}
+
+func TestIsHostName(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		hostname string
+		expected bool
+	}{
+		{name: "a name", hostname: "app.example.com", expected: true},
+		{name: "in another case", hostname: "App.Example.COM", expected: true},
+		{name: "one label", hostname: "localhost", expected: true},
+		{name: "hyphens and digits", hostname: "a-1.b2.example.com", expected: true},
+		{name: "punycode", hostname: "xn--signalsbyintil-m6h.example.com", expected: true},
+		{name: "an ipv4 address", hostname: "127.0.0.1", expected: true},
+		{name: "a label of 63", hostname: strings.Repeat("a", 63) + ".example.com", expected: true},
+		{name: "253 in all", hostname: strings.Repeat(strings.Repeat("a", 61)+".", 4) + "aaaaa", expected: true},
+		{name: "254 in all", hostname: strings.Repeat(strings.Repeat("a", 61)+".", 4) + "aaaaaa", expected: false},
+		{name: "empty", hostname: "", expected: false},
+		{name: "a dotted capital i", hostname: "app.sİgnals.example.com", expected: false},
+		{name: "a fullwidth solidus", hostname: "evil.example／.example.com", expected: false},
+		{name: "a wildcard", hostname: "*.example.com", expected: false},
+		{name: "a leading dot", hostname: ".example.com", expected: false},
+		{name: "a root dot", hostname: "example.com.", expected: false},
+		{name: "an empty label", hostname: "app..example.com", expected: false},
+		{name: "a label of 64", hostname: strings.Repeat("a", 64) + ".example.com", expected: false},
+		{name: "a leading hyphen", hostname: "-app.example.com", expected: false},
+		{name: "a trailing hyphen", hostname: "app-.example.com", expected: false},
+		{name: "an underscore", hostname: "a_b.example.com", expected: false},
+		{name: "a port", hostname: "example.com:443", expected: false},
+		{name: "a comma", hostname: "a.example.com,b.example.com", expected: false},
+		{name: "a newline", hostname: "example.com\n", expected: false},
+		{name: "a quote", hostname: "evil\".example.com", expected: false},
+		{name: "an ipv6 address", hostname: "::1", expected: false},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := IsHostName(testCase.hostname); got != testCase.expected {
+				t.Errorf("is host name: got %t, want %t", got, testCase.expected)
 			}
 		})
 	}
