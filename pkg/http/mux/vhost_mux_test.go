@@ -286,7 +286,7 @@ func TestVhostMuxHandleRequest_TrustedProxies(t *testing.T) {
 	const servedHost = "films.vvvp.se"
 	const proxyHost = "vvvp-films-abcdef.run.app"
 
-	firebaseEdges := []netip.Prefix{netip.MustParsePrefix("66.249.93.0/24")}
+	firebaseEdges := []netip.Prefix{netip.MustParsePrefix("192.0.2.128/25")}
 
 	testCases := []struct {
 		name               string
@@ -305,7 +305,7 @@ func TestVhostMuxHandleRequest_TrustedProxies(t *testing.T) {
 		},
 		{
 			name:               "through Firebase Hosting",
-			lines:              map[string][]string{"X-Forwarded-Host": {servedHost}, "X-Forwarded-For": {"198.51.100.7,66.249.93.77"}},
+			lines:              map[string][]string{"X-Forwarded-Host": {servedHost}, "X-Forwarded-For": {"198.51.100.7,192.0.2.177"}},
 			trustForwardedHost: true,
 			trustForwardedFor:  true,
 			trustedProxies:     firebaseEdges,
@@ -315,7 +315,7 @@ func TestVhostMuxHandleRequest_TrustedProxies(t *testing.T) {
 			// Firebase Hosting passes a client's Forwarded through unchanged, so it is not read
 			// where the trusted proxies gate the forwarded host.
 			name:               "through Firebase Hosting, on Forwarded alone",
-			lines:              map[string][]string{"Forwarded": {"host=" + servedHost}, "X-Forwarded-For": {"198.51.100.7,66.249.93.133"}},
+			lines:              map[string][]string{"Forwarded": {"host=" + servedHost}, "X-Forwarded-For": {"198.51.100.7,192.0.2.233"}},
 			trustForwardedHost: true,
 			trustForwardedFor:  true,
 			trustedProxies:     firebaseEdges,
@@ -325,7 +325,7 @@ func TestVhostMuxHandleRequest_TrustedProxies(t *testing.T) {
 			lines: map[string][]string{
 				"Forwarded":        {"host=" + proxyHost},
 				"X-Forwarded-Host": {servedHost},
-				"X-Forwarded-For":  {"198.51.100.7,66.249.93.133"},
+				"X-Forwarded-For":  {"198.51.100.7,192.0.2.233"},
 			},
 			trustForwardedHost: true,
 			trustForwardedFor:  true,
@@ -334,7 +334,7 @@ func TestVhostMuxHandleRequest_TrustedProxies(t *testing.T) {
 		},
 		{
 			name:               "through Firebase Hosting, X-Forwarded-For not trusted",
-			lines:              map[string][]string{"X-Forwarded-Host": {servedHost}, "X-Forwarded-For": {"198.51.100.7,66.249.93.77"}},
+			lines:              map[string][]string{"X-Forwarded-Host": {servedHost}, "X-Forwarded-For": {"198.51.100.7,192.0.2.177"}},
 			trustForwardedHost: true,
 			trustedProxies:     firebaseEdges,
 		},
@@ -357,7 +357,7 @@ func TestVhostMuxHandleRequest_TrustedProxies(t *testing.T) {
 		},
 		{
 			name:               "run.app directly, naming an edge",
-			lines:              map[string][]string{"X-Forwarded-Host": {servedHost}, "X-Forwarded-For": {"198.51.100.7,66.249.93.77,203.0.113.9"}},
+			lines:              map[string][]string{"X-Forwarded-Host": {servedHost}, "X-Forwarded-For": {"198.51.100.7,192.0.2.177,203.0.113.9"}},
 			trustForwardedHost: true,
 			trustForwardedFor:  true,
 			trustedProxies:     firebaseEdges,
@@ -371,12 +371,12 @@ func TestVhostMuxHandleRequest_TrustedProxies(t *testing.T) {
 		},
 		{
 			name:           "through Firebase Hosting, the forwarded host not trusted",
-			lines:          map[string][]string{"X-Forwarded-Host": {servedHost}, "X-Forwarded-For": {"198.51.100.7,66.249.93.77"}},
+			lines:          map[string][]string{"X-Forwarded-Host": {servedHost}, "X-Forwarded-For": {"198.51.100.7,192.0.2.177"}},
 			trustedProxies: firebaseEdges,
 		},
 		{
 			name:               "through Firebase Hosting, a server name of its own",
-			lines:              map[string][]string{"X-Forwarded-Host": {servedHost}, "X-Forwarded-For": {"198.51.100.7,66.249.93.77"}},
+			lines:              map[string][]string{"X-Forwarded-Host": {servedHost}, "X-Forwarded-For": {"198.51.100.7,192.0.2.177"}},
 			serverName:         proxyHost,
 			trustForwardedHost: true,
 			trustForwardedFor:  true,
@@ -450,7 +450,7 @@ func TestVhostMuxHandleRequest_TrustedProxiesServerName(t *testing.T) {
 		forwardedFor  string
 		expectedServe bool
 	}{
-		{name: "through a trusted proxy, the server name is not the host routed on", forwardedFor: "198.51.100.7,66.249.93.77", expectedServe: true},
+		{name: "through a trusted proxy, the server name is not the host routed on", forwardedFor: "198.51.100.7,192.0.2.177", expectedServe: true},
 		{name: "around the trusted proxies, the server name has to be the host", forwardedFor: "198.51.100.7,203.0.113.9", expectedServe: false},
 	}
 
@@ -466,7 +466,7 @@ func TestVhostMuxHandleRequest_TrustedProxiesServerName(t *testing.T) {
 				TrustForwardedHost: true,
 			}
 			vhostMux.TrustForwardedFor = true
-			vhostMux.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("66.249.93.0/24")}
+			vhostMux.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("192.0.2.128/25")}
 
 			request := vhostRequest(t, servedHost)
 			request.TLS = &tls.ConnectionState{ServerName: otherHost}
@@ -498,7 +498,7 @@ func TestVhostMuxHandleRequest_ForwardedHostOrder(t *testing.T) {
 	const otherHost = "evil.example"
 	const proxyHost = "vvvp-films-abcdef.run.app"
 
-	firebaseEdges := []netip.Prefix{netip.MustParsePrefix("66.249.93.0/24")}
+	firebaseEdges := []netip.Prefix{netip.MustParsePrefix("192.0.2.128/25")}
 
 	testCases := []struct {
 		name           string
@@ -508,7 +508,7 @@ func TestVhostMuxHandleRequest_ForwardedHostOrder(t *testing.T) {
 	}{
 		{
 			name:         "through Firebase Hosting, a client's Forwarded",
-			headers:      map[string]string{"X-Forwarded-Host": servedHost, "Forwarded": "host=" + otherHost, "X-Forwarded-For": "198.51.100.7,66.249.93.77"},
+			headers:      map[string]string{"X-Forwarded-Host": servedHost, "Forwarded": "host=" + otherHost, "X-Forwarded-For": "198.51.100.7,192.0.2.177"},
 			expectedHost: servedHost,
 		},
 		{
@@ -523,13 +523,13 @@ func TestVhostMuxHandleRequest_ForwardedHostOrder(t *testing.T) {
 		},
 		{
 			name:           "gated, a client's Forwarded",
-			headers:        map[string]string{"X-Forwarded-Host": servedHost, "Forwarded": "host=" + otherHost, "X-Forwarded-For": "198.51.100.7,66.249.93.77"},
+			headers:        map[string]string{"X-Forwarded-Host": servedHost, "Forwarded": "host=" + otherHost, "X-Forwarded-For": "198.51.100.7,192.0.2.177"},
 			trustedProxies: firebaseEdges,
 			expectedHost:   servedHost,
 		},
 		{
 			name:           "gated, Forwarded alone",
-			headers:        map[string]string{"Forwarded": "host=" + otherHost, "X-Forwarded-For": "198.51.100.7,66.249.93.77"},
+			headers:        map[string]string{"Forwarded": "host=" + otherHost, "X-Forwarded-For": "198.51.100.7,192.0.2.177"},
 			trustedProxies: firebaseEdges,
 		},
 	}

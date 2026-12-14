@@ -350,7 +350,7 @@ func TestWithTrust(t *testing.T) {
 func TestWithTrustedProxies(t *testing.T) {
 	t.Parallel()
 
-	first := netip.MustParsePrefix("66.249.93.0/24")
+	first := netip.MustParsePrefix("192.0.2.128/25")
 	second := netip.MustParsePrefix("2001:db8::/32")
 
 	testCases := []struct {

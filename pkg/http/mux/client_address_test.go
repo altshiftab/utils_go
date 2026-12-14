@@ -294,8 +294,8 @@ func loggedField(record map[string]any, path string) (string, bool) {
 //nolint:paralleltest // Swaps the default logger, which is global, to read what is logged.
 func TestVhostMux_MisdirectedRequestKeepsResolvedClient(t *testing.T) {
 	const client = "198.51.100.7"
-	const proxy = "66.249.93.77"
-	trustedProxies := []netip.Prefix{netip.MustParsePrefix("66.249.93.0/24")}
+	const proxy = "192.0.2.177"
+	trustedProxies := []netip.Prefix{netip.MustParsePrefix("192.0.2.128/25")}
 
 	vhostMux := &VhostMux{
 		HostToSpecification: map[string]*VhostMuxSpecification{

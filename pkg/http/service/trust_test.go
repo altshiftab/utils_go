@@ -25,7 +25,7 @@ import (
 func TestNewTrustSettings(t *testing.T) {
 	t.Parallel()
 
-	firebaseEdges := netip.MustParsePrefix("66.249.93.0/24")
+	firebaseEdges := netip.MustParsePrefix("192.0.2.128/25")
 
 	testCases := []struct {
 		name                   string
@@ -199,13 +199,13 @@ func TestNewLogsTrust(t *testing.T) {
 			name: "Firebase Hosting in front of Cloud Run, the edges trusted",
 			options: []service_config.Option{
 				service_config.WithTrustForwardedFor(true),
-				service_config.WithTrustedProxies(netip.MustParsePrefix("66.249.93.0/24")),
+				service_config.WithTrustedProxies(netip.MustParsePrefix("192.0.2.128/25")),
 				service_config.WithTrustForwardedHost(true),
 			},
 			expected: &trust{
 				ForwardedFor:       true,
 				ForwardedForHops:   1,
-				TrustedProxies:     []string{"66.249.93.0/24"},
+				TrustedProxies:     []string{"192.0.2.128/25"},
 				ForwardedHost:      true,
 				ForwardedHostGated: true,
 			},
@@ -213,10 +213,10 @@ func TestNewLogsTrust(t *testing.T) {
 		{
 			name: "the forwarded host and trusted proxies, X-Forwarded-For not trusted",
 			options: []service_config.Option{
-				service_config.WithTrustedProxies(netip.MustParsePrefix("66.249.93.0/24")),
+				service_config.WithTrustedProxies(netip.MustParsePrefix("192.0.2.128/25")),
 				service_config.WithTrustForwardedHost(true),
 			},
-			expected: &trust{ForwardedForHops: 1, TrustedProxies: []string{"66.249.93.0/24"}, ForwardedHost: true},
+			expected: &trust{ForwardedForHops: 1, TrustedProxies: []string{"192.0.2.128/25"}, ForwardedHost: true},
 		},
 		{
 			name: "the forwarded host with no trusted proxies",
@@ -362,7 +362,7 @@ func TestNewBehindFirebaseHosting(t *testing.T) {
 			headers: map[string]string{
 				"X-Forwarded-Host": servedHost,
 				"Forwarded":        "host=" + otherHost,
-				"X-Forwarded-For":  "198.51.100.7,66.249.93.77",
+				"X-Forwarded-For":  "198.51.100.7,192.0.2.177",
 			},
 			expectedStatus:  http.StatusNoContent,
 			expectedAddress: "198.51.100.7",
@@ -381,11 +381,11 @@ func TestNewBehindFirebaseHosting(t *testing.T) {
 			name: "the trusted proxies without X-Forwarded-For trusted",
 			options: []service_config.Option{
 				service_config.WithTrustForwardedHost(true),
-				service_config.WithTrustedProxies(netip.MustParsePrefix("66.249.93.0/24")),
+				service_config.WithTrustedProxies(netip.MustParsePrefix("192.0.2.128/25")),
 			},
 			headers: map[string]string{
 				"X-Forwarded-Host": servedHost,
-				"X-Forwarded-For":  "198.51.100.7,66.249.93.77",
+				"X-Forwarded-For":  "198.51.100.7,192.0.2.177",
 			},
 			expectedStatus: http.StatusMisdirectedRequest,
 		},

@@ -424,7 +424,7 @@ func TestHostFromAuthority(t *testing.T) {
 
 // firebaseEdges is the range of Firebase Hosting's edges as Google's front end
 // recorded them.
-var firebaseEdges = netip.MustParsePrefix("66.249.93.0/24")
+var firebaseEdges = netip.MustParsePrefix("192.0.2.128/25")
 
 // The client's address is believed only from the headers a deployment says a
 // proxy in front writes: X-Client-Ip-Address as the load balancer sent it, and
@@ -461,20 +461,20 @@ func TestClientAddress(t *testing.T) {
 		},
 		{
 			name:              "through Firebase Hosting, the edge trusted",
-			lines:             map[string][]string{"X-Forwarded-For": {"198.51.100.7,66.249.93.77"}},
+			lines:             map[string][]string{"X-Forwarded-For": {"198.51.100.7,192.0.2.177"}},
 			trustForwardedFor: true,
 			trustedProxies:    []netip.Prefix{firebaseEdges},
 			expected:          "198.51.100.7",
 		},
 		{
 			name:              "through Firebase Hosting, the edge not trusted",
-			lines:             map[string][]string{"X-Forwarded-For": {"198.51.100.7,66.249.93.77"}},
+			lines:             map[string][]string{"X-Forwarded-For": {"198.51.100.7,192.0.2.177"}},
 			trustForwardedFor: true,
-			expected:          "66.249.93.77",
+			expected:          "192.0.2.177",
 		},
 		{
 			name:              "a chain naming an edge, sent directly",
-			lines:             map[string][]string{"X-Forwarded-For": {"198.51.100.7,66.249.93.77,203.0.113.9"}},
+			lines:             map[string][]string{"X-Forwarded-For": {"198.51.100.7,192.0.2.177,203.0.113.9"}},
 			trustForwardedFor: true,
 			trustedProxies:    []netip.Prefix{firebaseEdges},
 			expected:          "203.0.113.9",
@@ -487,28 +487,28 @@ func TestClientAddress(t *testing.T) {
 		},
 		{
 			name:              "two trusted proxies",
-			lines:             map[string][]string{"X-Forwarded-For": {"192.0.2.21, 198.51.100.7, 66.249.93.133, 66.249.93.77"}},
+			lines:             map[string][]string{"X-Forwarded-For": {"192.0.2.21, 198.51.100.7, 192.0.2.233, 192.0.2.177"}},
 			trustForwardedFor: true,
 			trustedProxies:    []netip.Prefix{firebaseEdges},
 			expected:          "198.51.100.7",
 		},
 		{
 			name:              "every entry a trusted proxy's",
-			lines:             map[string][]string{"X-Forwarded-For": {"66.249.93.133, 66.249.93.77"}},
+			lines:             map[string][]string{"X-Forwarded-For": {"192.0.2.233, 192.0.2.177"}},
 			trustForwardedFor: true,
 			trustedProxies:    []netip.Prefix{firebaseEdges},
 			expected:          "",
 		},
 		{
 			name:              "an empty entry reached is not skipped",
-			lines:             map[string][]string{"X-Forwarded-For": {"198.51.100.7, ,66.249.93.77"}},
+			lines:             map[string][]string{"X-Forwarded-For": {"198.51.100.7, ,192.0.2.177"}},
 			trustForwardedFor: true,
 			trustedProxies:    []netip.Prefix{firebaseEdges},
 			expected:          "",
 		},
 		{
 			name:              "a garbage entry reached is not skipped",
-			lines:             map[string][]string{"X-Forwarded-For": {"198.51.100.7,unknown,66.249.93.77"}},
+			lines:             map[string][]string{"X-Forwarded-For": {"198.51.100.7,unknown,192.0.2.177"}},
 			trustForwardedFor: true,
 			trustedProxies:    []netip.Prefix{firebaseEdges},
 			expected:          "",
@@ -521,21 +521,21 @@ func TestClientAddress(t *testing.T) {
 		},
 		{
 			name:              "garbage beyond the client is never reached",
-			lines:             map[string][]string{"X-Forwarded-For": {"unknown, ,198.51.100.7,66.249.93.77"}},
+			lines:             map[string][]string{"X-Forwarded-For": {"unknown, ,198.51.100.7,192.0.2.177"}},
 			trustForwardedFor: true,
 			trustedProxies:    []netip.Prefix{firebaseEdges},
 			expected:          "198.51.100.7",
 		},
 		{
 			name:              "as many trusted proxies as the walk steps over",
-			lines:             map[string][]string{"X-Forwarded-For": {"198.51.100.7" + strings.Repeat(",66.249.93.77", maxTrustedProxyEntries)}},
+			lines:             map[string][]string{"X-Forwarded-For": {"198.51.100.7" + strings.Repeat(",192.0.2.177", maxTrustedProxyEntries)}},
 			trustForwardedFor: true,
 			trustedProxies:    []netip.Prefix{firebaseEdges},
 			expected:          "198.51.100.7",
 		},
 		{
 			name:              "more trusted proxies than the walk steps over",
-			lines:             map[string][]string{"X-Forwarded-For": {"198.51.100.7" + strings.Repeat(",66.249.93.77", maxTrustedProxyEntries+1)}},
+			lines:             map[string][]string{"X-Forwarded-For": {"198.51.100.7" + strings.Repeat(",192.0.2.177", maxTrustedProxyEntries+1)}},
 			trustForwardedFor: true,
 			trustedProxies:    []netip.Prefix{firebaseEdges},
 			expected:          "",
@@ -548,7 +548,7 @@ func TestClientAddress(t *testing.T) {
 		},
 		{
 			name:              "two lines, read past a trusted proxy into the first",
-			lines:             map[string][]string{"X-Forwarded-For": {"192.0.2.21, 198.51.100.7", "66.249.93.77"}},
+			lines:             map[string][]string{"X-Forwarded-For": {"192.0.2.21, 198.51.100.7", "192.0.2.177"}},
 			trustForwardedFor: true,
 			trustedProxies:    []netip.Prefix{firebaseEdges},
 			expected:          "198.51.100.7",
@@ -561,7 +561,7 @@ func TestClientAddress(t *testing.T) {
 		},
 		{
 			name:              "spaces around the entries",
-			lines:             map[string][]string{"X-Forwarded-For": {"  198.51.100.7  ,  66.249.93.77  "}},
+			lines:             map[string][]string{"X-Forwarded-For": {"  198.51.100.7  ,  192.0.2.177  "}},
 			trustForwardedFor: true,
 			trustedProxies:    []netip.Prefix{firebaseEdges},
 			expected:          "198.51.100.7",
@@ -598,7 +598,7 @@ func TestClientAddress(t *testing.T) {
 		},
 		{
 			name:              "an IPv4-mapped trusted proxy",
-			lines:             map[string][]string{"X-Forwarded-For": {"198.51.100.7, [::ffff:66.249.93.77]:443"}},
+			lines:             map[string][]string{"X-Forwarded-For": {"198.51.100.7, [::ffff:192.0.2.177]:443"}},
 			trustForwardedFor: true,
 			trustedProxies:    []netip.Prefix{firebaseEdges},
 			expected:          "198.51.100.7",
@@ -778,7 +778,7 @@ func TestClientAddress_Hops(t *testing.T) {
 	}{
 		{
 			name:     "hops 2 through Firebase Hosting",
-			lines:    []string{"198.51.100.7,66.249.93.77"},
+			lines:    []string{"198.51.100.7,192.0.2.177"},
 			hops:     2,
 			expected: "198.51.100.7",
 		},
@@ -803,9 +803,9 @@ func TestClientAddress_Hops(t *testing.T) {
 		},
 		{
 			name:     "hops 1 through Firebase Hosting is the edge",
-			lines:    []string{"198.51.100.7,66.249.93.77"},
+			lines:    []string{"198.51.100.7,192.0.2.177"},
 			hops:     1,
-			expected: "66.249.93.77",
+			expected: "192.0.2.177",
 		},
 		{
 			name:     "hops 1 at run.app directly is the caller",
@@ -815,19 +815,19 @@ func TestClientAddress_Hops(t *testing.T) {
 		},
 		{
 			name:     "hops 2 across two lines",
-			lines:    []string{"198.51.100.7", "66.249.93.77"},
+			lines:    []string{"198.51.100.7", "192.0.2.177"},
 			hops:     2,
 			expected: "198.51.100.7",
 		},
 		{
 			name:     "hops 2 with an empty entry there",
-			lines:    []string{"198.51.100.7, ,66.249.93.77"},
+			lines:    []string{"198.51.100.7, ,192.0.2.177"},
 			hops:     2,
 			expected: "",
 		},
 		{
 			name:     "hops 2 with garbage there, not the entry before it",
-			lines:    []string{"198.51.100.7,unknown,66.249.93.77"},
+			lines:    []string{"198.51.100.7,unknown,192.0.2.177"},
 			hops:     2,
 			expected: "",
 		},
@@ -839,61 +839,61 @@ func TestClientAddress_Hops(t *testing.T) {
 		},
 		{
 			name:     "hops 3",
-			lines:    []string{"192.0.2.21, 198.51.100.7, 10.1.2.3, 66.249.93.77"},
+			lines:    []string{"192.0.2.21, 198.51.100.7, 10.1.2.3, 192.0.2.177"},
 			hops:     3,
 			expected: "198.51.100.7",
 		},
 		{
 			name:           "hops 2 and the trusted proxies walked from there",
-			lines:          []string{"192.0.2.21, 198.51.100.7, 10.1.2.3, 66.249.93.77"},
+			lines:          []string{"192.0.2.21, 198.51.100.7, 10.1.2.3, 192.0.2.177"},
 			hops:           2,
 			trustedProxies: []netip.Prefix{innerProxies},
 			expected:       "198.51.100.7",
 		},
 		{
 			name:           "hops 2 and no trusted proxy there",
-			lines:          []string{"192.0.2.21, 10.1.2.3, 198.51.100.7, 66.249.93.77"},
+			lines:          []string{"192.0.2.21, 10.1.2.3, 198.51.100.7, 192.0.2.177"},
 			hops:           2,
 			trustedProxies: []netip.Prefix{innerProxies},
 			expected:       "198.51.100.7",
 		},
 		{
 			name:           "hops 2, every entry from there a trusted proxy's",
-			lines:          []string{"10.1.2.4, 10.1.2.3, 66.249.93.77"},
+			lines:          []string{"10.1.2.4, 10.1.2.3, 192.0.2.177"},
 			hops:           2,
 			trustedProxies: []netip.Prefix{innerProxies},
 			expected:       "",
 		},
 		{
 			name:           "hops 2, a garbage entry reached past a trusted proxy",
-			lines:          []string{"198.51.100.7, unknown, 10.1.2.3, 66.249.93.77"},
+			lines:          []string{"198.51.100.7, unknown, 10.1.2.3, 192.0.2.177"},
 			hops:           2,
 			trustedProxies: []netip.Prefix{innerProxies},
 			expected:       "",
 		},
 		{
 			name:           "hops 2, as many trusted proxies as the walk steps over",
-			lines:          []string{"198.51.100.7" + strings.Repeat(",10.1.2.3", maxTrustedProxyEntries) + ",66.249.93.77"},
+			lines:          []string{"198.51.100.7" + strings.Repeat(",10.1.2.3", maxTrustedProxyEntries) + ",192.0.2.177"},
 			hops:           2,
 			trustedProxies: []netip.Prefix{innerProxies},
 			expected:       "198.51.100.7",
 		},
 		{
 			name:           "hops 2, more trusted proxies than the walk steps over",
-			lines:          []string{"198.51.100.7" + strings.Repeat(",10.1.2.3", maxTrustedProxyEntries+1) + ",66.249.93.77"},
+			lines:          []string{"198.51.100.7" + strings.Repeat(",10.1.2.3", maxTrustedProxyEntries+1) + ",192.0.2.177"},
 			hops:           2,
 			trustedProxies: []netip.Prefix{innerProxies},
 			expected:       "",
 		},
 		{
 			name:     "hops 0",
-			lines:    []string{"198.51.100.7,66.249.93.77"},
+			lines:    []string{"198.51.100.7,192.0.2.177"},
 			hops:     0,
 			expected: "",
 		},
 		{
 			name:     "hops below 0",
-			lines:    []string{"198.51.100.7,66.249.93.77"},
+			lines:    []string{"198.51.100.7,192.0.2.177"},
 			hops:     -1,
 			expected: "",
 		},
@@ -934,7 +934,7 @@ func TestResolveAuthority(t *testing.T) {
 	const requestHost = "vvvp-films-abcdef.run.app"
 	const servedHost = "films.vvvp.se"
 
-	throughFirebase := "198.51.100.7,66.249.93.77"
+	throughFirebase := "198.51.100.7,192.0.2.177"
 	direct := "192.0.2.21,203.0.113.9"
 
 	testCases := []struct {
@@ -1060,7 +1060,7 @@ func TestForwardedHostTrusted(t *testing.T) {
 	}{
 		{
 			name:           "not trusted, through Firebase Hosting",
-			lines:          []string{"198.51.100.7,66.249.93.77"},
+			lines:          []string{"198.51.100.7,192.0.2.177"},
 			trustedProxies: []netip.Prefix{firebaseEdges},
 			expected:       false,
 		},
@@ -1078,7 +1078,7 @@ func TestForwardedHostTrusted(t *testing.T) {
 		},
 		{
 			name:               "through Firebase Hosting",
-			lines:              []string{"198.51.100.7,66.249.93.77"},
+			lines:              []string{"198.51.100.7,192.0.2.177"},
 			trustForwardedHost: true,
 			trustForwardedFor:  true,
 			trustedProxies:     []netip.Prefix{firebaseEdges},
@@ -1094,7 +1094,7 @@ func TestForwardedHostTrusted(t *testing.T) {
 		},
 		{
 			name:               "a chain naming an edge, sent directly",
-			lines:              []string{"198.51.100.7,66.249.93.77,203.0.113.9"},
+			lines:              []string{"198.51.100.7,192.0.2.177,203.0.113.9"},
 			trustForwardedHost: true,
 			trustForwardedFor:  true,
 			trustedProxies:     []netip.Prefix{firebaseEdges},
@@ -1109,7 +1109,7 @@ func TestForwardedHostTrusted(t *testing.T) {
 		},
 		{
 			name:               "the edge on a line of its own",
-			lines:              []string{"198.51.100.7", "66.249.93.77"},
+			lines:              []string{"198.51.100.7", "192.0.2.177"},
 			trustForwardedHost: true,
 			trustForwardedFor:  true,
 			trustedProxies:     []netip.Prefix{firebaseEdges},
@@ -1117,7 +1117,7 @@ func TestForwardedHostTrusted(t *testing.T) {
 		},
 		{
 			name:               "an edge on the first line only",
-			lines:              []string{"66.249.93.77", "203.0.113.9"},
+			lines:              []string{"192.0.2.177", "203.0.113.9"},
 			trustForwardedHost: true,
 			trustForwardedFor:  true,
 			trustedProxies:     []netip.Prefix{firebaseEdges},
@@ -1125,7 +1125,7 @@ func TestForwardedHostTrusted(t *testing.T) {
 		},
 		{
 			name:               "an empty rightmost entry",
-			lines:              []string{"66.249.93.77,"},
+			lines:              []string{"192.0.2.177,"},
 			trustForwardedHost: true,
 			trustForwardedFor:  true,
 			trustedProxies:     []netip.Prefix{firebaseEdges},
@@ -1133,7 +1133,7 @@ func TestForwardedHostTrusted(t *testing.T) {
 		},
 		{
 			name:               "a rightmost entry that is not an address",
-			lines:              []string{"66.249.93.77, unknown"},
+			lines:              []string{"192.0.2.177, unknown"},
 			trustForwardedHost: true,
 			trustForwardedFor:  true,
 			trustedProxies:     []netip.Prefix{firebaseEdges},
@@ -1141,7 +1141,7 @@ func TestForwardedHostTrusted(t *testing.T) {
 		},
 		{
 			name:               "through Firebase Hosting, X-Forwarded-For not trusted",
-			lines:              []string{"198.51.100.7,66.249.93.77"},
+			lines:              []string{"198.51.100.7,192.0.2.177"},
 			trustForwardedHost: true,
 			trustedProxies:     []netip.Prefix{firebaseEdges},
 			expected:           false,
@@ -1154,7 +1154,7 @@ func TestForwardedHostTrusted(t *testing.T) {
 		},
 		{
 			name:               "an edge with a port",
-			lines:              []string{"198.51.100.7, 66.249.93.77:443"},
+			lines:              []string{"198.51.100.7, 192.0.2.177:443"},
 			trustForwardedHost: true,
 			trustForwardedFor:  true,
 			trustedProxies:     []netip.Prefix{firebaseEdges},

@@ -298,7 +298,7 @@ func WithForwardedForHops(hops int) Option {
 // WithTrustedProxies sets the address ranges of the proxies further out than the ones
 // WithForwardedForHops counts whose X-Forwarded-For entries are trusted to name who connected to
 // them: Firebase Hosting's edges, say, which Google's front end records as the last entry of a
-// request Firebase forwarded (seen from 66.249.93.77 and 66.249.93.133), with the hops left at 1.
+// request Firebase forwarded, with the hops left at 1.
 // The client of a request is read past their entries, with WithTrustForwardedFor, and the forwarded
 // host is believed only of a request whose last entry is one of theirs, with WithTrustForwardedHost
 // and WithTrustForwardedFor both, and then only from X-Forwarded-Host.
