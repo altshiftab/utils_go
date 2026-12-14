@@ -1,3 +1,4 @@
+//nolint:piilint // test vectors from the Community ID specification's baseline, whose expected hashes are computed from these addresses
 package flow_tuple
 
 import (
