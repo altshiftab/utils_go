@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"uuid"
 
 	altshiftContext "github.com/altshiftab/utils_go/pkg/context"
@@ -184,7 +185,7 @@ func (bm *baseMux) ServeHttpWithCallback(
 		client = bm.resolveClient(request.Header)
 	}
 
-	httpContext := &altshiftHttpTypes.HttpContext{Request: request}
+	httpContext := &altshiftHttpTypes.HttpContext{Request: request, Started: time.Now()}
 	ctx = context.WithValue(ctx, MuxHttpContextContextKey, httpContext)
 	if client != nil {
 		httpContext.ClientAddress = client.address

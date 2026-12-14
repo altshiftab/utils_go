@@ -16,6 +16,9 @@ import (
 )
 
 type HttpContext struct {
+	// Started is when the mux began to handle the request, from which what it logs of a response
+	// served says how long the request took. Zero where nothing recorded it.
+	Started      time.Time
 	Request      *http.Request
 	RequestBody  []byte
 	Response     *http.Response

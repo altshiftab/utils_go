@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/altshiftab/utils_go/pkg/errors/types/nil_error"
 
@@ -28,6 +29,24 @@ const (
 	ResponseServedMessage = "An HTTP response was served."
 )
 
+// responseServedEvent is what a response served is logged as: the event, and how long the request
+// took where the mux recorded when it began to handle it. The duration is from then until now, the
+// response written; it is ECS's event.duration, in nanoseconds, and is left out where no start is
+// known rather than written as zero, which would read as a request that took no time.
+func responseServedEvent(ctx context.Context) slog.Attr {
+	attributes := []any{
+		slog.String("action", "http_response_served"),
+		slog.String("reason", ResponseServedMessage),
+	}
+
+	httpContext, _ := ctx.Value(altshiftHttpContext.HttpContextContextKey).(*altshiftHttpTypes.HttpContext)
+	if httpContext != nil && !httpContext.Started.IsZero() {
+		attributes = append(attributes, slog.Int64("duration", time.Since(httpContext.Started).Nanoseconds()))
+	}
+
+	return slog.Group("event", attributes...)
+}
+
 // DefaultDoneCallback logs the response a mux has finished serving. It is logged at debug level,
 // there being nothing wrong with a response that was served: what it is worth reading is the record
 // of what was asked for and what came back, which a log handler reading the HTTP context adds.
@@ -46,11 +65,7 @@ func DefaultDoneCallback(ctx context.Context) {
 	slog.DebugContext(
 		ctx,
 		ResponseServedMessage,
-		slog.Group(
-			"event",
-			slog.String("action", "http_response_served"),
-			slog.String("reason", ResponseServedMessage),
-		),
+		responseServedEvent(ctx),
 	)
 }
 
@@ -76,11 +91,7 @@ func ResponseServedCallback(level slog.Level) func(context.Context) {
 			ctx,
 			level,
 			ResponseServedMessage,
-			slog.Group(
-				"event",
-				slog.String("action", "http_response_served"),
-				slog.String("reason", ResponseServedMessage),
-			),
+			responseServedEvent(ctx),
 		)
 	}
 }

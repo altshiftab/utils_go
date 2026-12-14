@@ -2,15 +2,21 @@ package internal
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	altshiftHttpContext "github.com/altshiftab/utils_go/pkg/http/context"
 	muxTypesResponseError "github.com/altshiftab/utils_go/pkg/http/mux/types/response_error"
 	responseWriterPkg "github.com/altshiftab/utils_go/pkg/http/mux/types/response_writer"
+	altshiftHttpTypes "github.com/altshiftab/utils_go/pkg/http/types"
 	"github.com/altshiftab/utils_go/pkg/http/types/problem_detail"
 )
 
@@ -133,5 +139,85 @@ func TestDefaultDoneCallback(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestResponseServedDuration verifies that a response served is logged with how long the request
+// took, from when the mux began to handle it, and with no duration where that is not known.
+//
+//nolint:paralleltest // The cases set the process-wide default logger, so they run one at a time.
+func TestResponseServedDuration(t *testing.T) {
+	const took = 250 * time.Millisecond
+
+	callbacks := []struct {
+		name     string
+		callback func(context.Context)
+	}{
+		{name: "default", callback: DefaultDoneCallback},
+		{name: "response served", callback: ResponseServedCallback(slog.LevelInfo)},
+	}
+
+	testCases := []struct {
+		name string
+		// httpContext is the HTTP context the callback is given, started where started says so.
+		httpContext bool
+		started     bool
+		expected    *int64
+	}{
+		{name: "started", httpContext: true, started: true, expected: new(took.Nanoseconds())},
+		{name: "no start recorded", httpContext: true},
+		{name: "no http context"},
+	}
+
+	for _, callback := range callbacks {
+		for _, testCase := range testCases {
+			t.Run(callback.name+"/"+testCase.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					var buffer bytes.Buffer
+
+					previous := slog.Default()
+					t.Cleanup(func() { slog.SetDefault(previous) })
+					slog.SetDefault(
+						slog.New(slog.NewJSONHandler(&buffer, &slog.HandlerOptions{Level: slog.LevelDebug})),
+					)
+
+					ctx := t.Context()
+					if testCase.httpContext {
+						httpContext := &altshiftHttpTypes.HttpContext{}
+						if testCase.started {
+							httpContext.Started = time.Now()
+						}
+						ctx = altshiftHttpContext.WithHttpContextValue(ctx, httpContext)
+					}
+
+					// The bubble's clock moves only when everything in it waits, so the request
+					// took exactly this long.
+					time.Sleep(took)
+					callback.callback(ctx)
+
+					var record struct {
+						Event struct {
+							Action   string `json:"action"`
+							Duration *int64 `json:"duration"`
+						} `json:"event"`
+					}
+					if err := json.Unmarshal(buffer.Bytes(), &record); err != nil {
+						t.Fatalf("json unmarshal: %v (%q)", err, buffer.String())
+					}
+					if record.Event.Action != "http_response_served" {
+						t.Errorf("action: got %q (%s)", record.Event.Action, buffer.String())
+					}
+
+					switch {
+					case testCase.expected == nil && record.Event.Duration != nil:
+						t.Errorf("duration: got %d, want none", *record.Event.Duration)
+					case testCase.expected != nil && record.Event.Duration == nil:
+						t.Errorf("duration: got none, want %d (%s)", *testCase.expected, buffer.String())
+					case testCase.expected != nil && *record.Event.Duration != *testCase.expected:
+						t.Errorf("duration: got %d, want %d", *record.Event.Duration, *testCase.expected)
+					}
+				})
+			})
+		}
 	}
 }
