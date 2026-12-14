@@ -1,3 +1,4 @@
+//nolint:piilint // the addresses just outside carrier-grade NAT, 100.64.0.0/10, are public by position, not anyone's
 package netbind
 
 import (
@@ -39,7 +40,7 @@ func TestNewRejectsWhatWouldLeak(t *testing.T) {
 		{
 			name:        "an ipv6 dns server",
 			address:     loopback,
-			options:     []Option{WithResolver(netip.MustParseAddrPort("[2a07:b944::2:1]:53"))},
+			options:     []Option{WithResolver(netip.MustParseAddrPort("[2001:db8::53]:53"))},
 			expectError: true,
 		},
 		{
@@ -308,8 +309,8 @@ func TestResolveLiterals(t *testing.T) {
 		expected    netip.Addr
 		expectError bool
 	}{
-		{name: "an ipv4 literal", host: "193.180.81.1", expected: netip.MustParseAddr("193.180.81.1")},
-		{name: "an ipv4-mapped literal", host: "::ffff:193.180.81.1", expected: netip.MustParseAddr("193.180.81.1")},
+		{name: "an ipv4 literal", host: "192.0.2.1", expected: netip.MustParseAddr("192.0.2.1")},
+		{name: "an ipv4-mapped literal", host: "::ffff:192.0.2.1", expected: netip.MustParseAddr("192.0.2.1")},
 		{name: "an ipv6 literal", host: "2001:db8::1", expectError: true},
 		{name: "empty", host: "", expectError: true},
 		{name: "a name, without a resolver", host: "example.com", expectError: true},
@@ -381,7 +382,7 @@ func TestRoutable(t *testing.T) {
 		address  netip.Addr
 		expected bool
 	}{
-		{name: "a public address", address: netip.MustParseAddr("193.180.81.1"), expected: true},
+		{name: "a public address", address: netip.MustParseAddr("1.1.1.1"), expected: true},
 		{name: "another public address", address: netip.MustParseAddr("8.8.8.8"), expected: true},
 		{name: "just past carrier grade nat", address: netip.MustParseAddr("100.128.0.1"), expected: true},
 		{name: "just before carrier grade nat", address: netip.MustParseAddr("100.63.255.255"), expected: true},
@@ -398,7 +399,7 @@ func TestRoutable(t *testing.T) {
 		{name: "multicast", address: netip.MustParseAddr("224.0.0.1")},
 		{name: "reserved", address: netip.MustParseAddr("240.0.0.1")},
 		{name: "broadcast", address: netip.MustParseAddr("255.255.255.255")},
-		{name: "ipv6", address: netip.MustParseAddr("2606:4700::1111")},
+		{name: "ipv6", address: netip.MustParseAddr("2606:4700:4700::1111")},
 		{name: "ipv4 mapped ipv6", address: netip.MustParseAddr("::ffff:8.8.8.8")},
 		{name: "the zero address", address: netip.Addr{}},
 	}
