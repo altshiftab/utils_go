@@ -402,8 +402,8 @@ func TestDialControl(t *testing.T) {
 		address string
 		wantErr bool
 	}{
-		{name: "a public IPv4 address", address: "93.184.215.14:443"},
-		{name: "a public IPv6 address", address: "[2606:2800:21f:cb07:6820:80da:af6b:8b2c]:443"},
+		{name: "a public IPv4 address", address: "1.1.1.1:443"},
+		{name: "a public IPv6 address", address: "[2606:4700:4700::1111]:443"},
 		{name: "loopback", address: "127.0.0.1:443", wantErr: true},
 		{name: "loopback, IPv6", address: "[::1]:443", wantErr: true},
 		{name: "loopback, IPv4 in IPv6", address: "[::ffff:127.0.0.1]:80", wantErr: true},
@@ -413,7 +413,7 @@ func TestDialControl(t *testing.T) {
 		{name: "loopback, IPv6, with a zone", address: "[::1%lo]:80", wantErr: true},
 		{name: "link-local, with a zone", address: "[fe80::1%eth0]:80", wantErr: true},
 		{name: "a name, unresolved", address: "localhost:80", wantErr: true},
-		{name: "no port", address: "93.184.215.14", wantErr: true},
+		{name: "no port", address: "1.1.1.1", wantErr: true},
 	}
 
 	for _, testCase := range testCases {

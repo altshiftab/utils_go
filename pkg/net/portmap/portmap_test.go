@@ -89,7 +89,7 @@ func mappingAnswer(request []byte, code uint16, external uint16, lifetime uint32
 func grant(external uint16, lifetime uint32) func(request []byte) [][]byte {
 	return func(request []byte) [][]byte {
 		if len(request) < 2 || request[1] == opExternalAddress {
-			return [][]byte{{0, 128, 0, 0, 0, 0, 0, 1, 149, 50, 216, 238}}
+			return [][]byte{{0, 128, 0, 0, 0, 0, 0, 1, 203, 0, 113, 238}}
 		}
 
 		return [][]byte{mappingAnswer(request, 0, external, lifetime)}
@@ -216,7 +216,7 @@ func TestExternalAddress(t *testing.T) {
 		t.Fatalf("external address: %v", err)
 	}
 
-	if address != netip.MustParseAddr("149.50.216.238") {
+	if address != netip.MustParseAddr("203.0.113.238") {
 		t.Errorf("got %s", address)
 	}
 }
@@ -401,7 +401,7 @@ func TestKeeperWithdrawsTheMappingWhenStopped(t *testing.T) {
 func TestKeeperAsksForTheAddress(t *testing.T) {
 	t.Parallel()
 
-	public := netip.MustParseAddr("149.50.216.238")
+	public := netip.MustParseAddr("203.0.113.238")
 
 	mappingsOnly := func(request []byte) [][]byte {
 		if len(request) < 2 || request[1] == opExternalAddress {
@@ -485,8 +485,8 @@ func (state *addressOf) respond(port uint16) func(request []byte) [][]byte {
 func TestKeeperFollowsTheAddress(t *testing.T) {
 	t.Parallel()
 
-	first := netip.MustParseAddr("149.50.216.238")
-	second := netip.MustParseAddr("149.50.216.239")
+	first := netip.MustParseAddr("203.0.113.238")
+	second := netip.MustParseAddr("203.0.113.239")
 
 	state := &addressOf{address: first}
 	server := newGateway(t, state.respond(40000))
