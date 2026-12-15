@@ -78,7 +78,7 @@ func TestMux_EndpointProblemDetailConverter(t *testing.T) {
 				ProblemDetailConverter: labelConverter("endpoint"),
 			},
 			method: http.MethodPost, path: "/x",
-			wantStatus: http.StatusLengthRequired, wantBody: "endpoint 411",
+			wantStatus: http.StatusBadRequest, wantBody: "endpoint 400",
 		},
 		{
 			name: "rate limit refusal",

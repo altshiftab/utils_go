@@ -191,44 +191,30 @@ func ValidateContentType(expectedContentType string, requestHeader http.Header) 
 	return nil
 }
 
-func ValidateContentLength(allowEmpty bool, requestHeader http.Header) *muxTypesResponseError.ResponseError {
+// ValidateContentLength refuses a Content-Length that is not a number. It does not ask for one: a body
+// may come without a length, chunked or over HTTP/2, and whether one came is known only once it has been
+// read.
+func ValidateContentLength(requestHeader http.Header) *muxTypesResponseError.ResponseError {
 	if requestHeader == nil {
 		return &muxTypesResponseError.ResponseError{
 			ServerError: altshiftErrors.NewWithTrace(nil_error.New("request header")),
 		}
 	}
 
-	zeroContentLengthStatusCode := http.StatusLengthRequired
-	zeroContentLengthMessage := "A body is expected; Content-Length must be set."
-
-	var contentLength uint64
-	if _, ok := requestHeader["Content-Length"]; ok {
-		var err error
-		headerValue := requestHeader.Get("Content-Length")
-		contentLength, err = strconv.ParseUint(headerValue, 10, 64)
-		if err != nil {
-			return &muxTypesResponseError.ResponseError{
-				ProblemDetail: problem_detail.New(
-					http.StatusBadRequest,
-					problem_detail_config.WithDetail("Malformed Content-Length."),
-				),
-				ClientError: altshiftErrors.NewWithTrace(
-					fmt.Errorf("strconv parse uint: %w", err),
-					headerValue, 10, 64,
-				),
-			}
-		}
-		if contentLength == 0 {
-			zeroContentLengthStatusCode = http.StatusBadRequest
-			zeroContentLengthMessage = "A body is expected; Content-Length cannot be 0."
-		}
+	if _, ok := requestHeader["Content-Length"]; !ok {
+		return nil
 	}
 
-	if !allowEmpty && contentLength == 0 {
+	headerValue := requestHeader.Get("Content-Length")
+	if _, err := strconv.ParseUint(headerValue, 10, 64); err != nil {
 		return &muxTypesResponseError.ResponseError{
 			ProblemDetail: problem_detail.New(
-				zeroContentLengthStatusCode,
-				problem_detail_config.WithDetail(zeroContentLengthMessage),
+				http.StatusBadRequest,
+				problem_detail_config.WithDetail("Malformed Content-Length."),
+			),
+			ClientError: altshiftErrors.NewWithTrace(
+				fmt.Errorf("strconv parse uint: %w", err),
+				headerValue, 10, 64,
 			),
 		}
 	}
@@ -236,6 +222,9 @@ func ValidateContentLength(allowEmpty bool, requestHeader http.Header) *muxTypes
 	return nil
 }
 
+// ObtainRequestBody reads the request body whole, whether its length is known or not (-1). A length
+// over maxBytes is refused before anything is read; a body of unknown length is held to the limit by
+// the http.MaxBytesReader the caller wraps it in, whose error is answered 413 too.
 func ObtainRequestBody(
 	ctx context.Context,
 	contentLength int64,
@@ -248,55 +237,48 @@ func ObtainRequestBody(
 		}
 	}
 
-	if contentLength >= 0 {
-		if contentLength > 0 && maxBytes > 0 && contentLength > maxBytes {
+	if maxBytes > 0 && contentLength > maxBytes {
+		return nil, &muxTypesResponseError.ResponseError{
+			ProblemDetail: problem_detail.New(
+				http.StatusRequestEntityTooLarge,
+				problem_detail_config.WithDetail(fmt.Sprintf("Limit: %d bytes", maxBytes)),
+			),
+		}
+	}
+
+	defer func() {
+		if err := bodyReader.Close(); err != nil {
+			slog.WarnContext(
+				altshiftContext.WithError(
+					ctx,
+					altshiftErrors.NewWithTrace(fmt.Errorf("body reader close: %w", err), bodyReader),
+				),
+				"An error occurred when closing the request body reader.",
+			)
+		}
+	}()
+
+	requestBody, err := io.ReadAll(bodyReader)
+	if err != nil {
+		wrappedErr := altshiftErrors.NewWithTrace(
+			fmt.Errorf("io read all (request body): %w", err),
+			bodyReader,
+		)
+
+		if maxBytesError, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			return nil, &muxTypesResponseError.ResponseError{
+				ClientError: wrappedErr,
 				ProblemDetail: problem_detail.New(
 					http.StatusRequestEntityTooLarge,
-					problem_detail_config.WithDetail(fmt.Sprintf("Limit: %d bytes", maxBytes)),
+					problem_detail_config.WithDetail(fmt.Sprintf("Limit: %d bytes", maxBytesError.Limit)),
 				),
 			}
 		}
 
-		var err error
-		requestBody, err := io.ReadAll(bodyReader)
-		if err != nil {
-			wrappedErr := altshiftErrors.NewWithTrace(
-				fmt.Errorf("io read all (request body): %w", err),
-				bodyReader,
-			)
-
-			// NOTE: "Request Entity Too Large" should always be picked up by the content length check, but add this
-			// for completion.
-			var maxBytesError *http.MaxBytesError
-			if errors.As(err, &maxBytesError) {
-				return nil, &muxTypesResponseError.ResponseError{
-					ClientError: wrappedErr,
-					ProblemDetail: problem_detail.New(
-						http.StatusRequestEntityTooLarge,
-						problem_detail_config.WithDetail(fmt.Sprintf("Limit: %d bytes", maxBytesError.Limit)),
-					),
-				}
-			}
-
-			return nil, &muxTypesResponseError.ResponseError{ServerError: wrappedErr}
-		}
-		defer func() {
-			if err := bodyReader.Close(); err != nil {
-				slog.WarnContext(
-					altshiftContext.WithError(
-						ctx,
-						altshiftErrors.NewWithTrace(fmt.Errorf("body reader close: %w", err), bodyReader),
-					),
-					"An error occurred when closing the request body reader.",
-				)
-			}
-		}()
-
-		return requestBody, nil
+		return nil, &muxTypesResponseError.ResponseError{ServerError: wrappedErr}
 	}
 
-	return nil, nil
+	return requestBody, nil
 }
 
 func GetEndpoint(

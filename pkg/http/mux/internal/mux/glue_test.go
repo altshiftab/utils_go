@@ -22,14 +22,39 @@ func TestObtainRequestBody(t *testing.T) {
 		}
 	})
 
-	t.Run("negative content length yields no body", func(t *testing.T) {
+	// A chunked body, or one over HTTP/2 without a length, comes with a length of -1, and is read all
+	// the same.
+	t.Run("a body of unknown length is read", func(t *testing.T) {
 		t.Parallel()
 		body, responseError := ObtainRequestBody(t.Context(), -1, io.NopCloser(strings.NewReader("x")), 0)
 		if responseError != nil {
 			t.Fatalf("unexpected error: %#v", responseError)
 		}
-		if body != nil {
-			t.Fatalf("expected nil body, got %q", body)
+		if string(body) != "x" {
+			t.Fatalf("body = %q, want %q", body, "x")
+		}
+	})
+
+	t.Run("a body of unknown length over the limit is 413", func(t *testing.T) {
+		t.Parallel()
+		limited := http.MaxBytesReader(httptest.NewRecorder(), io.NopCloser(strings.NewReader("0123456789")), 5)
+		_, responseError := ObtainRequestBody(t.Context(), -1, limited, 5)
+		if responseError == nil || responseError.ProblemDetail == nil {
+			t.Fatalf("expected a problem detail, got %#v", responseError)
+		}
+		if responseError.ProblemDetail.Status != http.StatusRequestEntityTooLarge {
+			t.Fatalf("expected 413, got %d", responseError.ProblemDetail.Status)
+		}
+	})
+
+	t.Run("the body is closed once read", func(t *testing.T) {
+		t.Parallel()
+		reader := &closeRecorder{Reader: strings.NewReader("hello")}
+		if _, responseError := ObtainRequestBody(t.Context(), -1, reader, 0); responseError != nil {
+			t.Fatalf("unexpected error: %#v", responseError)
+		}
+		if !reader.closed {
+			t.Fatal("the body was not closed")
 		}
 	})
 
@@ -54,6 +79,16 @@ func TestObtainRequestBody(t *testing.T) {
 			t.Fatalf("body = %q, want %q", body, "hello")
 		}
 	})
+}
+
+type closeRecorder struct {
+	io.Reader
+	closed bool
+}
+
+func (c *closeRecorder) Close() error {
+	c.closed = true
+	return nil
 }
 
 func TestGetEndpoint(t *testing.T) {

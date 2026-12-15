@@ -149,24 +149,24 @@ func TestValidateContentLength(t *testing.T) {
 
 	testCases := []struct {
 		name            string
-		allowEmpty      bool
 		header          http.Header
 		wantStatus      int
 		wantServerError bool
 	}{
 		{name: "nil header", header: nil, wantServerError: true},
-		{name: "missing length not allowed", allowEmpty: false, header: http.Header{}, wantStatus: http.StatusLengthRequired},
-		{name: "missing length allowed", allowEmpty: true, header: http.Header{}},
-		{
-			name:       "zero length not allowed",
-			header:     http.Header{"Content-Length": {"0"}},
-			wantStatus: http.StatusBadRequest,
-		},
-		{name: "zero length allowed", allowEmpty: true, header: http.Header{"Content-Length": {"0"}}},
+		// A body without a length is read rather than refused: whether one came is decided on what was
+		// read, so neither a missing length nor a zero one is refused here.
+		{name: "missing length", header: http.Header{}},
+		{name: "zero length", header: http.Header{"Content-Length": {"0"}}},
 		{name: "positive length", header: http.Header{"Content-Length": {"5"}}},
 		{
 			name:       "malformed length",
 			header:     http.Header{"Content-Length": {"not-a-number"}},
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "negative length",
+			header:     http.Header{"Content-Length": {"-1"}},
 			wantStatus: http.StatusBadRequest,
 		},
 	}
@@ -174,7 +174,7 @@ func TestValidateContentLength(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
-			checkResult(t, ValidateContentLength(testCase.allowEmpty, testCase.header), testCase.wantStatus, testCase.wantServerError)
+			checkResult(t, ValidateContentLength(testCase.header), testCase.wantStatus, testCase.wantServerError)
 		})
 	}
 }

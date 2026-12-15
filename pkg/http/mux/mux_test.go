@@ -476,7 +476,7 @@ func TestMux(t *testing.T) {
 				Headers:            [][2]string{{"Content-Type", "application/json"}},
 				ExpectedStatusCode: http.StatusBadRequest,
 				ExpectedProblemDetail: &problem_detail.Detail{
-					Detail: "A body is expected; Content-Length cannot be 0.",
+					Detail: "A body is expected.",
 				},
 			},
 		},

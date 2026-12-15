@@ -752,12 +752,13 @@ func handleRequestBody(
 
 	allowEmptyBody := emptyOption == body_setting.Optional || emptyOption == body_setting.Forbidden
 
-	// Validate Content-Length (parse and check if empty is accepted)
-	if responseError := muxInternalMux.ValidateContentLength(allowEmptyBody, requestHeader); responseError != nil {
+	// Refuse a malformed Content-Length. A missing one is no refusal: a body may come without a length,
+	// chunked or over HTTP/2, and is read all the same.
+	if responseError := muxInternalMux.ValidateContentLength(requestHeader); responseError != nil {
 		return request, nil, responseError
 	}
 
-	// Obtain the request body
+	// Obtain the request body; whether an empty one is accepted is decided on what was read.
 	requestBody, responseError := muxInternalMux.ObtainRequestBody(
 		request.Context(),
 		request.ContentLength,

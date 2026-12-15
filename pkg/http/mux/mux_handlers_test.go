@@ -301,13 +301,13 @@ func TestHandleRequestBody(t *testing.T) {
 		}
 	})
 
-	t.Run("required body missing is 411", func(t *testing.T) {
+	t.Run("required body missing is 400", func(t *testing.T) {
 		t.Parallel()
 		endpoint := &endpointPkg.Endpoint{BodyLoader: &body_loader.Loader{Setting: body_setting.Required}}
 		request := newBodyRequest(t, http.MethodPost, "", "")
 		_, _, responseError := handleRequestBody(endpoint, request, httptest.NewRecorder(), request.Header, &altshiftHttpTypes.HttpContext{})
-		if responseError == nil || responseError.ProblemDetail == nil || responseError.ProblemDetail.Status != http.StatusLengthRequired {
-			t.Fatalf("expected 411, got %#v", responseError)
+		if responseError == nil || responseError.ProblemDetail == nil || responseError.ProblemDetail.Status != http.StatusBadRequest {
+			t.Fatalf("expected 400, got %#v", responseError)
 		}
 	})
 
