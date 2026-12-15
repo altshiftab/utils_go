@@ -448,10 +448,15 @@ func (p *parser) parseByteSequence() ([]byte, error) {
 	}
 
 	// A sender pads; a recipient takes what is not padded too, and whatever the unused bits of the
-	// last character are.
-	encoded := strings.TrimRight(string(p.data[start:p.position]), "=")
+	// last character are. Padding that is there has to be the padding the length calls for: none
+	// but padding, or more of it than that, is not base64.
+	encoded := string(p.data[start:p.position])
+	encoding := base64.RawStdEncoding
+	if strings.Contains(encoded, "=") {
+		encoding = base64.StdEncoding
+	}
 
-	decoded, err := base64.RawStdEncoding.DecodeString(encoded)
+	decoded, err := encoding.DecodeString(encoded)
 	if err != nil {
 		p.position = start
 		return nil, p.fail(fmt.Errorf("%w: %w", ErrBadByteSequence, err))

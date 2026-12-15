@@ -34,6 +34,10 @@ var (
 
 const hexadecimalDigits = "0123456789abcdef"
 
+// ErrDuplicateKey is returned for parameters, or a dictionary, with a key given twice: a recipient
+// would keep the last of the two, which is not what was written.
+var ErrDuplicateKey = errors.New("duplicate key")
+
 func invalid(reason error, value any) error {
 	return fmt.Errorf("%w: %w: %v", altshiftErrors.ErrValidationError, reason, value)
 }
@@ -186,9 +190,14 @@ func writeBareItem(builder *strings.Builder, value any) error {
 }
 
 func writeParameters(builder *strings.Builder, parameters Parameters) error {
-	for _, parameter := range parameters {
+	for index, parameter := range parameters {
 		if parameter == nil {
 			return nil_error.New("parameter")
+		}
+		for _, earlier := range parameters[:index] {
+			if earlier != nil && earlier.Key == parameter.Key {
+				return invalid(ErrDuplicateKey, strconv.Quote(parameter.Key))
+			}
 		}
 
 		builder.WriteByte(';')
@@ -285,10 +294,16 @@ func SerializeList(list List) (string, error) {
 // string, which is not sent as a header at all.
 func SerializeDictionary(dictionary Dictionary) (string, error) {
 	return serialize(dictionary, func(builder *strings.Builder, dictionary Dictionary) error {
+		keys := make(map[string]struct{}, len(dictionary))
+
 		for index, member := range dictionary {
 			if member == nil {
 				return nil_error.New("dictionary member")
 			}
+			if _, ok := keys[member.Key]; ok {
+				return invalid(ErrDuplicateKey, strconv.Quote(member.Key))
+			}
+			keys[member.Key] = struct{}{}
 
 			if index > 0 {
 				builder.WriteString(", ")

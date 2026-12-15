@@ -35,7 +35,7 @@ var (
 	// ErrNoAllowlist is returned for a header that parses and says nothing: an empty one.
 	ErrNoAllowlist = errors.New("no allowlist")
 	// ErrNotInnerList is returned for a header whose first member is not a parenthesized list,
-	// such as a pattern given bare. A browser applies no allowlist at all for one.
+	// such as a pattern given bare.
 	ErrNotInnerList = errors.New("allowlist is not an inner list")
 )
 
@@ -125,10 +125,14 @@ func isAllowed(parameters structured_field.Parameters, name string) bool {
 // response-origin is skipped, as is a parameter this does not know or whose value is not a token,
 // and only the first allowlist of several counts.
 //
-// An error is returned for what makes a browser apply no allowlist at all: a value that is not a
-// structured field list (altshiftErrors.ErrSyntaxError), an empty one (ErrNoAllowlist), and one
-// whose first member is not an inner list (ErrNotInnerList). A header given on several lines is
-// joined with a comma first.
+// An error is returned for a header that holds no allowlist: a value that is not a structured
+// field list (altshiftErrors.ErrSyntaxError), an empty one (ErrNoAllowlist), and one whose first
+// member is not an inner list (ErrNotInnerList). None of them says the header does nothing. The
+// draft has a browser apply no allowlist for one, but Chromium, the one browser with the header,
+// does so only for an empty value: any other it cannot read is an allowlist that names nothing,
+// which enforced refuses every connection.
+//
+// A header given on several lines is joined with a comma first.
 func Parse(data []byte) (*ConnectionAllowlist, error) {
 	list, err := structured_field.ParseList(data)
 	if err != nil {

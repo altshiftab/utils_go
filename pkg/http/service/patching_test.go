@@ -1131,13 +1131,21 @@ func TestConnectionAllowlist(t *testing.T) {
 			expectedValue:  `(response-origin)`,
 		},
 		{
-			name:             "an endpoint the allowlist names itself is kept",
+			// The service declares its own endpoints only, and nothing is reported to one not declared.
+			name:             "an endpoint the allowlist names gives way to the one the service declares",
 			allowlist:        &connection_allowlist.ConnectionAllowlist{ReportTo: "elsewhere"},
 			enforced:         true,
 			reporting:        true,
 			expectedHeader:   connection_allowlist.HeaderName,
-			expectedValue:    `();report-to=elsewhere`,
+			expectedValue:    `();report-to=connection-allowlist-endpoint`,
 			expectedEndpoint: true,
+		},
+		{
+			name:           "an endpoint the allowlist names is kept where the service declares none",
+			allowlist:      &connection_allowlist.ConnectionAllowlist{ReportTo: "elsewhere"},
+			enforced:       true,
+			expectedHeader: connection_allowlist.HeaderName,
+			expectedValue:  `();report-to=elsewhere`,
 		},
 	}
 

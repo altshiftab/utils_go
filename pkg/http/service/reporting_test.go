@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -18,6 +19,9 @@ import (
 
 // The credential a page carries in its address, which the reports about that page name.
 const reportingTestToken = "zhhjetavkELn1GOhywaXHdOatMAmhMro6ksgHu2XP7o" //nolint:gosec // G101: a stand-in, not a token.
+
+// What the address of a connection carries in its path, which a report of the connection names.
+const reportingTestPathSecret = "kq3VnT8sXw2LpRz9" //nolint:gosec // G101: a stand-in, not a secret.
 
 const reportedPageUrl = "https://example.com/verification?token=" + reportingTestToken
 
@@ -145,6 +149,10 @@ func TestConnectionAllowlistViolationIsLogged(t *testing.T) {
 		http_context_extractor_config.WithMaskedUrlParams(
 			&schema.Url{Path: "/verification", Query: "token"},
 		),
+		// A secret in a path, which the mask finds only in a path that ends where the secret does.
+		http_context_extractor_config.WithMaskedUrlPaths(
+			&http_context_extractor_config.MaskedUrlPath{Pattern: regexp.MustCompile(`^/collect/([A-Za-z0-9_-]+)$`)},
+		),
 		http_context_extractor_config.WithMaskedRequestBodyUrls(
 			&schema.Url{Path: ConnectionAllowlistPath},
 		),
@@ -175,7 +183,7 @@ func TestConnectionAllowlistViolationIsLogged(t *testing.T) {
 	// What Chromium's ConnectionAllowlistViolationReportBody writes.
 	body := `[{"age":12,"type":"connection-allowlist","url":"` + reportedPageUrl + `",` +
 		`"user_agent":"ua","body":{"url":"` + reportedPageUrl + `",` +
-		`"connection":"https://other.example/collect","allowlist":["https://example.com"],` +
+		`"connection":"https://other.example/collect/` + reportingTestPathSecret + `","allowlist":["https://example.com"],` +
 		`"disposition":"enforce"}}]`
 
 	request, err := http.NewRequestWithContext(
@@ -205,9 +213,10 @@ func TestConnectionAllowlistViolationIsLogged(t *testing.T) {
 	logged := buffer.String()
 
 	for _, expected := range []string{
-		"The page's connection allowlist blocked a connection to https://other.example/collect.",
+		"A connection to https://other.example/collect/",
+		" was blocked by the page's connection allowlist.",
 		`"connection_allowlist_violations":[{`,
-		`"connection":"https://other.example/collect"`,
+		`"connection":"https://other.example/collect/`,
 		`"allowlist":["https://example.com"]`,
 		`"disposition":"enforce"`,
 		"log_connection_allowlist_violations",
@@ -220,5 +229,11 @@ func TestConnectionAllowlistViolationIsLogged(t *testing.T) {
 
 	if strings.Contains(logged, reportingTestToken) {
 		t.Errorf("the token reached the log: %s", logged)
+	}
+
+	// The connection is named twice, in the report and in the message written from it, and what
+	// its path carries is for neither.
+	if strings.Contains(logged, reportingTestPathSecret) {
+		t.Errorf("the secret in the connection's path reached the log: %s", logged)
 	}
 }

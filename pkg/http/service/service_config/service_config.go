@@ -456,7 +456,8 @@ func WithIntegrityPolicyEnforced(integrityPolicyEnforced bool) Option {
 
 // WithConnectionAllowlist says which servers the service's documents may connect to, in the
 // Connection-Allowlist header where it is enforced and in Connection-Allowlist-Report-Only where it
-// is not. Where Reporting is on, the service collects the violations too.
+// is not. Where Reporting is on, the service collects the violations too, at an endpoint of its own
+// that replaces the allowlist's ReportTo.
 //
 // It is a blunt instrument, and worth trying unenforced first. An allowlist names everything a
 // document reaches: one without ResponseOrigin keeps a document from the service itself, its API

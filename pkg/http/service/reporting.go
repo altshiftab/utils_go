@@ -326,8 +326,10 @@ func connectionAllowlistEndpoint() (*endpointPkg.Endpoint, error) {
 // patchConnectionAllowlist says which servers the service's documents may connect to, in the
 // header a browser enforces or in the one it only reports against.
 //
-// Where the service collects reports, violations are reported to it, unless the allowlist names
-// an endpoint of its own. The allowlist is copied rather than changed, being the caller's.
+// Where the service collects reports, violations are reported to it, whatever endpoint the
+// allowlist names: the service declares its own endpoints and no others, and a browser reports
+// nothing to a name that is not declared. The allowlist is copied rather than changed, being the
+// caller's.
 func patchConnectionAllowlist(
 	mux *altshiftMux.Mux,
 	allowlist *connection_allowlist.ConnectionAllowlist,
@@ -347,7 +349,7 @@ func patchConnectionAllowlist(
 	}
 
 	patchedAllowlist := *allowlist
-	if reporting && patchedAllowlist.ReportTo == "" {
+	if reporting {
 		patchedAllowlist.ReportTo = connectionAllowlistEndpointName
 	}
 

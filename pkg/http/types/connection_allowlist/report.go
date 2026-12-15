@@ -36,15 +36,18 @@ type ConnectionAllowlistViolationReportBody struct {
 	Disposition string `json:"disposition"`
 }
 
+// Message says what happened in a sentence. The URL is followed by a space, never by the period:
+// what masks the URLs of a log message takes everything up to the next space for the URL, and a
+// path that ends in a period is not the path a mask was written for.
 func (body *ConnectionAllowlistViolationReportBody) Message() string {
-	outcome := "blocked"
+	outcome := "was blocked"
 	if body.Disposition == DispositionReport {
-		outcome = "would have blocked"
+		outcome = "would have been blocked"
 	}
 
 	if body.Connection == webRtcConnection {
-		return fmt.Sprintf("The page's connection allowlist %s a WebRTC connection.", outcome)
+		return fmt.Sprintf("A WebRTC connection %s by the page's connection allowlist.", outcome)
 	}
 
-	return fmt.Sprintf("The page's connection allowlist %s a connection to %s.", outcome, body.Connection)
+	return fmt.Sprintf("A connection to %s %s by the page's connection allowlist.", body.Connection, outcome)
 }

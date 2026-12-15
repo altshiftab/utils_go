@@ -151,6 +151,10 @@ func TestSerializeRefuses(t *testing.T) {
 		{name: "a display string that is not utf-8", list: List{&Item{Value: DisplayString("\xff")}}},
 		{name: "a string with a line break", list: List{&Item{Value: "a\r\nb"}}},
 		{name: "a token with a space", list: List{&Item{Value: Token("a b")}}},
+		{
+			name: "a parameter given twice",
+			list: List{&Item{Value: true, Parameters: Parameters{{Key: "a", Value: int64(1)}, {Key: "a", Value: int64(2)}}}},
+		},
 	}
 
 	for _, testCase := range testCases {
@@ -221,6 +225,61 @@ func TestParseErrorsAreSyntaxErrors(t *testing.T) {
 			_, err := ParseList([]byte(testCase.value))
 			if !errors.Is(err, altshiftErrors.ErrSyntaxError) || !errors.Is(err, testCase.expected) {
 				t.Errorf("ParseList(%q) = %v, want a syntax error that is %v", testCase.value, err, testCase.expected)
+			}
+		})
+	}
+}
+
+func TestSerializeDictionaryRefusesAKeyGivenTwice(t *testing.T) {
+	t.Parallel()
+
+	serialized, err := SerializeDictionary(Dictionary{
+		{Key: "a", Value: &Item{Value: int64(1)}},
+		{Key: "b", Value: &Item{Value: int64(2)}},
+		{Key: "a", Value: &Item{Value: int64(3)}},
+	})
+	if !errors.Is(err, ErrDuplicateKey) {
+		t.Errorf("SerializeDictionary() = %q, %v, want %v", serialized, err, ErrDuplicateKey)
+	}
+}
+
+// Padding is optional, and is the padding the length calls for where it is there.
+func TestParseByteSequencePadding(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name      string
+		value     string
+		expected  string
+		expectErr bool
+	}{
+		{name: "padded", value: ":aGk=:", expected: "hi"},
+		{name: "not padded", value: ":aGk:", expected: "hi"},
+		{name: "empty", value: "::", expected: ""},
+		{name: "only padding", value: ":=:", expectErr: true},
+		{name: "a group of only padding", value: ":====:", expectErr: true},
+		{name: "more padding than called for", value: ":aGk==:", expectErr: true},
+		{name: "padding first", value: ":=aGk:", expectErr: true},
+		{name: "padding in the middle", value: ":aG=k:", expectErr: true},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			item, err := ParseItem([]byte(testCase.value))
+			if testCase.expectErr {
+				if !errors.Is(err, ErrBadByteSequence) {
+					t.Errorf("ParseItem(%q) = %v, %v, want %v", testCase.value, item, err, ErrBadByteSequence)
+				}
+
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseItem(%q): %v", testCase.value, err)
+			}
+			if decoded, ok := item.Value.([]byte); !ok || string(decoded) != testCase.expected {
+				t.Errorf("ParseItem(%q) = %#v, want %q", testCase.value, item.Value, testCase.expected)
 			}
 		})
 	}

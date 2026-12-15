@@ -23,7 +23,7 @@ func TestConnectionAllowlistViolationReportBodyMessage(t *testing.T) {
 				Connection:  "https://other.example/collect",
 				Disposition: connection_allowlist.DispositionEnforce,
 			},
-			expected: "The page's connection allowlist blocked a connection to https://other.example/collect.",
+			expected: "A connection to https://other.example/collect was blocked by the page's connection allowlist.",
 		},
 		{
 			name: "a connection that was only reported",
@@ -31,7 +31,7 @@ func TestConnectionAllowlistViolationReportBodyMessage(t *testing.T) {
 				Connection:  "https://other.example/collect",
 				Disposition: connection_allowlist.DispositionReport,
 			},
-			expected: "The page's connection allowlist would have blocked a connection to https://other.example/collect.",
+			expected: "A connection to https://other.example/collect would have been blocked by the page's connection allowlist.",
 		},
 		{
 			name: "webrtc",
@@ -39,7 +39,7 @@ func TestConnectionAllowlistViolationReportBodyMessage(t *testing.T) {
 				Connection:  "webrtc",
 				Disposition: connection_allowlist.DispositionEnforce,
 			},
-			expected: "The page's connection allowlist blocked a WebRTC connection.",
+			expected: "A WebRTC connection was blocked by the page's connection allowlist.",
 		},
 	}
 
