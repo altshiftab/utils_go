@@ -122,6 +122,24 @@ type Endpoint struct {
 	Hint                      *Hint
 	Handler                   Handler
 	StaticContent             *static_content.StaticContent
+
+	// Subtree makes the endpoint answer for every path below Path as well as for Path itself, for
+	// a protocol whose paths carry identifiers the mux cannot name in advance (SCIM's
+	// /Users/{id}). The handler reads the path from the request and answers for what is below.
+	//
+	// A path some endpoint is registered at exactly is routed as it always is, whatever subtree it
+	// lies in. Any other path goes to the subtree endpoints of the longest registered path that
+	// is a prefix of it at a segment boundary: "/scim/v2" answers "/scim/v2/Users/1" and
+	// "/scim/v2/", never "/scim/v2x". The endpoints at that path that are not subtree endpoints
+	// take no part, and a method none of the subtree endpoints has is answered 405 there rather
+	// than passed on to a shorter prefix.
+	Subtree bool
+
+	// ProblemDetailConverter renders the errors of a request routed to the endpoint, from the
+	// moment it is: what its rate limit, authentication parser or body loader refuses, as well as
+	// what its handler does. Unset, the mux's converter renders them. An error that names a
+	// converter of its own keeps it.
+	ProblemDetailConverter muxResponseError.ProblemDetailConverter
 }
 
 // Duplicate returns the endpoint as it would be served at each of the paths, for a response that

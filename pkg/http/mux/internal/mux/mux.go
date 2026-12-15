@@ -331,8 +331,11 @@ func GetEndpoint(
 
 	methodToEndpointSpecification, ok := endpointSpecificationMap[requestUrl.Path]
 	if !ok {
-		return nil, nil, &muxTypesResponseError.ResponseError{
-			ProblemDetail: problem_detail.New(http.StatusNotFound),
+		methodToEndpointSpecification = subtreeEndpoints(endpointSpecificationMap, requestUrl.Path)
+		if len(methodToEndpointSpecification) == 0 {
+			return nil, nil, &muxTypesResponseError.ResponseError{
+				ProblemDetail: problem_detail.New(http.StatusNotFound),
+			}
 		}
 	}
 
@@ -342,6 +345,44 @@ func GetEndpoint(
 	}
 
 	return endpointSpecification, methodToEndpointSpecification, nil
+}
+
+// subtreeEndpoints returns, by method, the subtree endpoints of the longest registered path that is
+// a prefix of path at a segment boundary, or nil when no such path has any. A registered path is
+// tried both with and without the slash that ends the prefix, so "/scim/v2" and "/scim/v2/" each
+// claim "/scim/v2/Users".
+func subtreeEndpoints(
+	endpointSpecificationMap map[string]map[string]*muxTypes.Endpoint,
+	path string,
+) map[string]*muxTypes.Endpoint {
+	for i := strings.LastIndexByte(path, '/'); i >= 0; i = strings.LastIndexByte(path[:i], '/') {
+		if methodToEndpoint := subtreeEndpointsAt(endpointSpecificationMap, path[:i+1]); len(methodToEndpoint) > 0 {
+			return methodToEndpoint
+		}
+		if methodToEndpoint := subtreeEndpointsAt(endpointSpecificationMap, path[:i]); len(methodToEndpoint) > 0 {
+			return methodToEndpoint
+		}
+	}
+
+	return nil
+}
+
+func subtreeEndpointsAt(
+	endpointSpecificationMap map[string]map[string]*muxTypes.Endpoint,
+	prefix string,
+) map[string]*muxTypes.Endpoint {
+	var methodToSubtreeEndpoint map[string]*muxTypes.Endpoint
+	for method, endpoint := range endpointSpecificationMap[prefix] {
+		if endpoint == nil || !endpoint.Subtree {
+			continue
+		}
+		if methodToSubtreeEndpoint == nil {
+			methodToSubtreeEndpoint = make(map[string]*muxTypes.Endpoint)
+		}
+		methodToSubtreeEndpoint[method] = endpoint
+	}
+
+	return methodToSubtreeEndpoint
 }
 
 func ObtainIsCached(staticContent *muxTypesStaticContent.StaticContent, requestHeader http.Header) (bool, *muxTypesResponseError.ResponseError) {

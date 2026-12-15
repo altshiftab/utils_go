@@ -422,6 +422,23 @@ func muxHandleRequest(
 		return handleUnmatchedMethod(request, requestHeader, methodToEndpoint)
 	}
 
+	response, responseError := serveEndpoint(endpoint, request, responseWriter, requestHeader, httpContext)
+	if responseError != nil && responseError.ProblemDetailConverter == nil {
+		responseError.ProblemDetailConverter = endpoint.ProblemDetailConverter
+	}
+
+	return response, responseError
+}
+
+// serveEndpoint answers a request routed to endpoint: CORS, rate limiting, fetch metadata,
+// authentication, the URL, header and body parsers, and the response.
+func serveEndpoint(
+	endpoint *endpointPkg.Endpoint,
+	request *http.Request,
+	responseWriter http.ResponseWriter,
+	requestHeader http.Header,
+	httpContext *altshiftHttpTypes.HttpContext,
+) (*muxTypesResponse.Response, *muxTypesResponseError.ResponseError) {
 	corsHeaderEntries, responseError := endpointCorsHeaderEntries(endpoint, request)
 	if responseError != nil {
 		return nil, responseError
@@ -929,7 +946,7 @@ func (mux *Mux) ServeHTTP(originalResponseWriter http.ResponseWriter, request *h
 		request,
 		func(request *http.Request, responseWriter *muxTypesResponseWriter.ResponseWriter) (*muxTypesResponse.Response, *muxTypesResponseError.ResponseError) {
 			response, responseError := muxHandleRequest(mux, request, responseWriter)
-			if responseError != nil {
+			if responseError != nil && responseError.ProblemDetailConverter == nil {
 				responseError.ProblemDetailConverter = mux.ProblemDetailConverter
 			}
 

@@ -364,7 +364,7 @@ func (vhostMux *VhostMux) ServeHTTP(responseWriter http.ResponseWriter, request 
 		request,
 		func(request *http.Request, responseWriter *muxTypesResponseWriter.ResponseWriter) (*muxTypesResponse.Response, *muxTypesResponseError.ResponseError) {
 			response, responseError := vhostMuxHandleRequest(vhostMux, request, responseWriter)
-			if responseError != nil {
+			if responseError != nil && responseError.ProblemDetailConverter == nil {
 				responseError.ProblemDetailConverter = vhostMux.ProblemDetailConverter
 			}
 
