@@ -27,3 +27,11 @@ The test data under `tests/draft2020-12` and `remotes` comes from the JSON
 Schema Test Suite (github.com/json-schema-org/JSON-Schema-Test-Suite),
 Copyright (c) 2012 Julian Berman, licensed under the MIT License; see the
 `LICENSE` file in each of those directories.
+
+## `pkg/http/structured_field/testdata/structured-field-tests`
+
+The test cases come from the HTTP working group's Structured Field Tests
+(github.com/httpwg/structured-field-tests, commit
+d2631437ac370a3a231be9f1d71aa8bfbf91a007), Copyright (c) 2018- IETF Trust and
+the persons identified as authors of the code, licensed under a BSD-3-Clause
+license; see the `LICENSE.md` file in that directory.
