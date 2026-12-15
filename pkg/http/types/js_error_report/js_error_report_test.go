@@ -46,6 +46,15 @@ func TestSchemaTakesWhatAPageReports(t *testing.T) {
 			expectValid: true,
 		},
 		{
+			// Verbatim what Chrome posted when a federated sign-in prompt failed: the
+			// exception is the browser's own and has no stack property at all, so the page
+			// has none to report and the member is absent rather than empty.
+			name:        "the DOMException a federated sign-in rejects with, which has no stack",
+			schema:      baseSchema,
+			payload:     `{"error":{"name":"NetworkError","message":"Error retrieving a token.","code":19},"type":"DOMException"}`,
+			expectValid: true,
+		},
+		{
 			name:        "a rejection whose reason was thrown by the page, stack and all",
 			schema:      baseSchema,
 			payload:     `{"error":{"stack":"at f (https://example.com/a.js:1:1)","name":"TypeError","message":"x is not a function"},"type":"TypeError"}`,
@@ -64,6 +73,13 @@ func TestSchemaTakesWhatAPageReports(t *testing.T) {
 			name:        "an error made without a message",
 			schema:      baseSchema,
 			payload:     `{"error":{"message":"","name":"Error","stack":"at f (https://example.com/a.js:1:1)"},"type":"Error"}`,
+			expectValid: true,
+		},
+		{
+			// A page may throw anything, and what is not an Error has no message to report.
+			name:        "a thrown value with neither message nor stack",
+			schema:      baseSchema,
+			payload:     `{"error":{"code":1},"type":"Object"}`,
 			expectValid: true,
 		},
 		{
