@@ -360,8 +360,15 @@ func patchMux(mux *altshiftMux.Mux, config *service_config.Config) error {
 	}
 
 	if config.Reporting {
-		if err := patchReporting(mux, config.IntegrityPolicyEnforced); err != nil {
+		if err := patchReporting(mux, config.IntegrityPolicyEnforced, config.ConnectionAllowlist != nil); err != nil {
 			return fmt.Errorf("patch reporting: %w", err)
+		}
+	}
+
+	if allowlist := config.ConnectionAllowlist; allowlist != nil {
+		err := patchConnectionAllowlist(mux, allowlist, config.ConnectionAllowlistEnforced, config.Reporting)
+		if err != nil {
+			return fmt.Errorf("patch connection allowlist: %w", err)
 		}
 	}
 

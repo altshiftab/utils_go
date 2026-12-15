@@ -17,6 +17,7 @@ import (
 	muxUtils "github.com/altshiftab/utils_go/pkg/http/mux/utils"
 	"github.com/altshiftab/utils_go/pkg/http/service/service_config"
 	altshiftHttpTypes "github.com/altshiftab/utils_go/pkg/http/types"
+	"github.com/altshiftab/utils_go/pkg/http/types/connection_allowlist"
 	"github.com/altshiftab/utils_go/pkg/http/types/content_security_policy"
 	cspUtils "github.com/altshiftab/utils_go/pkg/http/utils/content_security_policy"
 )
@@ -1084,5 +1085,135 @@ func TestReportingOffSaysNoIntegrityPolicy(t *testing.T) {
 		if value, ok := service.Mux.DefaultDocumentHeaders[headerName]; ok {
 			t.Errorf("%s is said without reporting: %q", headerName, value)
 		}
+	}
+}
+
+func TestConnectionAllowlist(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name      string
+		allowlist *connection_allowlist.ConnectionAllowlist
+		enforced  bool
+		reporting bool
+		// expectedHeader is the header the allowlist is said in, and expectedValue what it says.
+		expectedHeader string
+		expectedValue  string
+		// expectedEndpoint is whether the service collects the violations.
+		expectedEndpoint bool
+	}{
+		{
+			name:      "nothing is said without an allowlist",
+			reporting: true,
+		},
+		{
+			name:             "enforced and reported",
+			allowlist:        &connection_allowlist.ConnectionAllowlist{ResponseOrigin: true, Patterns: []string{"https://cdn.example"}},
+			enforced:         true,
+			reporting:        true,
+			expectedHeader:   connection_allowlist.HeaderName,
+			expectedValue:    `(response-origin "https://cdn.example");report-to=connection-allowlist-endpoint`,
+			expectedEndpoint: true,
+		},
+		{
+			name:             "report only",
+			allowlist:        &connection_allowlist.ConnectionAllowlist{ResponseOrigin: true, AllowRedirects: true},
+			reporting:        true,
+			expectedHeader:   connection_allowlist.ReportOnlyHeaderName,
+			expectedValue:    `(response-origin);report-to=connection-allowlist-endpoint;redirects=allow`,
+			expectedEndpoint: true,
+		},
+		{
+			name:           "enforced with nothing collecting reports",
+			allowlist:      &connection_allowlist.ConnectionAllowlist{ResponseOrigin: true},
+			enforced:       true,
+			expectedHeader: connection_allowlist.HeaderName,
+			expectedValue:  `(response-origin)`,
+		},
+		{
+			name:             "an endpoint the allowlist names itself is kept",
+			allowlist:        &connection_allowlist.ConnectionAllowlist{ReportTo: "elsewhere"},
+			enforced:         true,
+			reporting:        true,
+			expectedHeader:   connection_allowlist.HeaderName,
+			expectedValue:    `();report-to=elsewhere`,
+			expectedEndpoint: true,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			var given connection_allowlist.ConnectionAllowlist
+			options := []service_config.Option{
+				service_config.WithHost("example.com"),
+				service_config.WithReporting(testCase.reporting),
+			}
+			if testCase.allowlist != nil {
+				given = *testCase.allowlist
+				options = append(options, service_config.WithConnectionAllowlist(testCase.allowlist, testCase.enforced))
+			}
+
+			service, err := New(options...)
+			if err != nil {
+				t.Fatalf("new: %v", err)
+			}
+
+			mux := service.Mux
+			headers := mux.DefaultDocumentHeaders
+
+			// Saying both would leave a browser enforcing the one and reporting the other.
+			for _, headerName := range []string{connection_allowlist.HeaderName, connection_allowlist.ReportOnlyHeaderName} {
+				value, ok := headers[headerName]
+				if headerName != testCase.expectedHeader {
+					if ok {
+						t.Errorf("%s is said: %q", headerName, value)
+					}
+
+					continue
+				}
+				if value != testCase.expectedValue {
+					t.Errorf("%s = %q, want %q", headerName, value, testCase.expectedValue)
+				}
+			}
+
+			if served := mux.Get(ConnectionAllowlistPath, http.MethodPost) != nil; served != testCase.expectedEndpoint {
+				t.Errorf("endpoint at %q served: %t, want %t", ConnectionAllowlistPath, served, testCase.expectedEndpoint)
+			}
+
+			declaration := connectionAllowlistEndpointName + `="` + ConnectionAllowlistPath + `"`
+			if declared := strings.Contains(headers[reportingEndpointsHeaderName], declaration); declared != testCase.expectedEndpoint {
+				t.Errorf(
+					"%s declares the endpoint: %t, want %t: %q",
+					reportingEndpointsHeaderName,
+					declared,
+					testCase.expectedEndpoint,
+					headers[reportingEndpointsHeaderName],
+				)
+			}
+
+			// The allowlist is the caller's, and naming the endpoint in it is not for the service to do.
+			if testCase.allowlist != nil && testCase.allowlist.ReportTo != given.ReportTo {
+				t.Errorf("the allowlist given was changed: report-to is %q", testCase.allowlist.ReportTo)
+			}
+		})
+	}
+}
+
+// An allowlist the header cannot carry stops the service from starting, rather than being said
+// wrongly or not at all.
+func TestConnectionAllowlistThatCannotBeSaid(t *testing.T) {
+	t.Parallel()
+
+	_, err := New(
+		service_config.WithHost("example.com"),
+		service_config.WithConnectionAllowlist(
+			&connection_allowlist.ConnectionAllowlist{Patterns: []string{"https://cdn.example\r\nSet-Cookie: a=b"}},
+			true,
+		),
+	)
+	if err == nil {
+		t.Fatal("expected an error for a pattern with a line break")
 	}
 }

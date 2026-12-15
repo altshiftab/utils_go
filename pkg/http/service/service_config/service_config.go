@@ -12,6 +12,7 @@ import (
 
 	"github.com/altshiftab/utils_go/pkg/http/mux/types/endpoint"
 	altshiftHttpTypes "github.com/altshiftab/utils_go/pkg/http/types"
+	"github.com/altshiftab/utils_go/pkg/http/types/connection_allowlist"
 )
 
 type Option func(*Config)
@@ -129,6 +130,12 @@ type Config struct {
 	// WithIntegrityPolicyEnforced. It says nothing unless Reporting is on, the policy naming an
 	// endpoint the reports go to.
 	IntegrityPolicyEnforced bool
+	// ConnectionAllowlist says which servers the service's documents may connect to, whatever the
+	// connection is for; see WithConnectionAllowlist. It is nil by default, and nothing is said.
+	ConnectionAllowlist *connection_allowlist.ConnectionAllowlist
+	// ConnectionAllowlistEnforced makes a browser refuse the connections ConnectionAllowlist does
+	// not allow, rather than only report them.
+	ConnectionAllowlistEnforced bool
 	// SecurityTxt makes the service say how a vulnerability in it is reported. It is on by default,
 	// the host being enough to derive both what the file says and which of the two forms the
 	// service serves; see WithSecurityTxt.
@@ -444,6 +451,22 @@ func WithReporting(reporting bool) Option {
 func WithIntegrityPolicyEnforced(integrityPolicyEnforced bool) Option {
 	return func(config *Config) {
 		config.IntegrityPolicyEnforced = integrityPolicyEnforced
+	}
+}
+
+// WithConnectionAllowlist says which servers the service's documents may connect to, in the
+// Connection-Allowlist header where it is enforced and in Connection-Allowlist-Report-Only where it
+// is not. Where Reporting is on, the service collects the violations too.
+//
+// It is a blunt instrument, and worth trying unenforced first. An allowlist names everything a
+// document reaches: one without ResponseOrigin keeps a document from the service itself, its API
+// and the endpoints its JavaScript reports errors to included. Every redirect is refused, even one
+// between two allowed URLs, unless AllowRedirects is set, which then allows them all. And it is the
+// draft of a community group, which Chromium alone implements.
+func WithConnectionAllowlist(allowlist *connection_allowlist.ConnectionAllowlist, enforced bool) Option {
+	return func(config *Config) {
+		config.ConnectionAllowlist = allowlist
+		config.ConnectionAllowlistEnforced = enforced
 	}
 }
 

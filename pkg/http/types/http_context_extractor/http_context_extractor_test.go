@@ -16,6 +16,7 @@ import (
 
 	altshiftHttpContext "github.com/altshiftab/utils_go/pkg/http/context"
 	altshiftHttpTypes "github.com/altshiftab/utils_go/pkg/http/types"
+	"github.com/altshiftab/utils_go/pkg/http/types/connection_allowlist"
 	csp "github.com/altshiftab/utils_go/pkg/http/types/content_security_policy"
 	"github.com/altshiftab/utils_go/pkg/http/types/http_context_extractor/http_context_extractor_config"
 	"github.com/altshiftab/utils_go/pkg/http/types/integrity_policy"
@@ -1519,6 +1520,20 @@ func TestExtractor_MaskReporting_DoesNotMutateItsInput(t *testing.T) {
 				Body: &integrity_policy.IntegrityViolationReportBody{DocumentUrl: verificationUrl, BlockedUrl: verificationUrl},
 			},
 		},
+		ConnectionAllowlistViolations: []*reporting_api.Report[*connection_allowlist.ConnectionAllowlistViolationReportBody]{
+			{
+				URL: verificationUrl,
+				Body: &connection_allowlist.ConnectionAllowlistViolationReportBody{
+					Url:        verificationUrl,
+					Connection: verificationUrl,
+					Allowlist:  []string{"https://dd.example.com"},
+				},
+			},
+			{
+				URL:  verificationUrl,
+				Body: &connection_allowlist.ConnectionAllowlistViolationReportBody{Url: verificationUrl, Connection: "webrtc"},
+			},
+		},
 		CspReport: &csp.ReportEnvelope{
 			CspReport: &csp.Report{DocumentURI: verificationUrl, BlockedUri: verificationUrl, Referrer: &referrer},
 		},
@@ -1539,6 +1554,10 @@ func TestExtractor_MaskReporting_DoesNotMutateItsInput(t *testing.T) {
 		masked.IntegrityViolations[0].URL,
 		masked.IntegrityViolations[0].Body.DocumentUrl,
 		masked.IntegrityViolations[0].Body.BlockedUrl,
+		masked.ConnectionAllowlistViolations[0].URL,
+		masked.ConnectionAllowlistViolations[0].Body.Url,
+		masked.ConnectionAllowlistViolations[0].Body.Connection,
+		masked.ConnectionAllowlistViolations[1].Body.Url,
 		masked.CspReport.CspReport.DocumentURI,
 		masked.CspReport.CspReport.BlockedUri,
 		*masked.CspReport.CspReport.Referrer,
@@ -1553,6 +1572,8 @@ func TestExtractor_MaskReporting_DoesNotMutateItsInput(t *testing.T) {
 		reporting.CspViolations[0].URL,
 		reporting.CspViolations[0].Body.DocumentURL,
 		reporting.IntegrityViolations[0].Body.DocumentUrl,
+		reporting.ConnectionAllowlistViolations[0].Body.Url,
+		reporting.ConnectionAllowlistViolations[0].Body.Connection,
 		reporting.CspReport.CspReport.DocumentURI,
 		referrer,
 		sourceFile,
@@ -1565,6 +1586,12 @@ func TestExtractor_MaskReporting_DoesNotMutateItsInput(t *testing.T) {
 	// What was never a URL is left as the browser wrote it.
 	if masked.CspViolations[0].Body.BlockedURL != "trusted-types-policy" {
 		t.Errorf("blocked url = %q, want it unchanged", masked.CspViolations[0].Body.BlockedURL)
+	}
+	if got := masked.ConnectionAllowlistViolations[1].Body.Connection; got != "webrtc" {
+		t.Errorf("connection = %q, want it unchanged", got)
+	}
+	if got := masked.ConnectionAllowlistViolations[0].Body.Connection; !strings.Contains(got, "/verification") {
+		t.Errorf("connection = %q, want the url it names kept", got)
 	}
 }
 

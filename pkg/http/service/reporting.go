@@ -20,6 +20,7 @@ import (
 	"github.com/altshiftab/utils_go/pkg/http/mux/types/response_error"
 	muxUtils "github.com/altshiftab/utils_go/pkg/http/mux/utils"
 	altshiftHttpTypes "github.com/altshiftab/utils_go/pkg/http/types"
+	"github.com/altshiftab/utils_go/pkg/http/types/connection_allowlist"
 	"github.com/altshiftab/utils_go/pkg/http/types/content_security_policy"
 	"github.com/altshiftab/utils_go/pkg/http/types/integrity_policy"
 	"github.com/altshiftab/utils_go/pkg/http/types/js_error_report"
@@ -36,6 +37,7 @@ const (
 	CspReportToPath              = "/api/report/csp-report-to"
 	CspReportUriPath             = "/api/report/csp-report-uri"
 	IntegrityPath                = "/api/report/integrity-endpoint"
+	ConnectionAllowlistPath      = "/api/report/connection-allowlist-endpoint"
 	JsErrorPath                  = "/api/report/error"
 	JsUnhandledRejectionPath     = "/api/report/unhandled-rejection"
 	reportingEndpointsHeaderName = "Reporting-Endpoints"
@@ -45,6 +47,7 @@ const (
 	integrityPolicyReportOnlyHeaderName = "Integrity-Policy-Report-Only"
 	cspReportToEndpointName             = "csp-report-to"
 	integrityEndpointName               = "integrity-endpoint"
+	connectionAllowlistEndpointName     = "connection-allowlist-endpoint"
 )
 
 // maxReportBytes bounds a report body. A report is a small object describing one thing a browser
@@ -113,7 +116,10 @@ func messageFromReports[T interface{ Message() string }](
 //
 // report-uri is deprecated, and kept: it is the only way Firefox and Safari report a violation at
 // all, neither having implemented the reporting endpoints that replaced it.
-func patchReportingHeaders(mux *altshiftMux.Mux, integrityPolicyEnforced bool) error {
+//
+// The endpoint connection allowlist violations go to is declared only where the service has an
+// allowlist to violate.
+func patchReportingHeaders(mux *altshiftMux.Mux, integrityPolicyEnforced bool, connectionAllowlist bool) error {
 	if mux == nil {
 		return altshiftErrors.NewWithTrace(nil_error.New("mux"))
 	}
@@ -123,13 +129,17 @@ func patchReportingHeaders(mux *altshiftMux.Mux, integrityPolicyEnforced bool) e
 		return altshiftErrors.NewWithTrace(nil_error.NewWithInstance("map", "default document headers"))
 	}
 
-	defaultDocumentHeaders[reportingEndpointsHeaderName] = fmt.Sprintf(
+	reportingEndpoints := fmt.Sprintf(
 		"%s=\"%s\", %s=\"%s\"",
 		cspReportToEndpointName,
 		CspReportToPath,
 		integrityEndpointName,
 		IntegrityPath,
 	)
+	if connectionAllowlist {
+		reportingEndpoints += fmt.Sprintf(", %s=\"%s\"", connectionAllowlistEndpointName, ConnectionAllowlistPath)
+	}
+	defaultDocumentHeaders[reportingEndpointsHeaderName] = reportingEndpoints
 
 	err := patchContentSecurityPolicy(
 		mux,
@@ -300,6 +310,61 @@ func integrityEndpoint() (*endpointPkg.Endpoint, error) {
 	)
 }
 
+func connectionAllowlistEndpoint() (*endpointPkg.Endpoint, error) {
+	return reportsEndpoint(
+		ConnectionAllowlistPath,
+		func(reporting *schema.HttpReporting, reports []*reporting_api.Report[*connection_allowlist.ConnectionAllowlistViolationReportBody]) {
+			reporting.ConnectionAllowlistViolations = reports
+		},
+		"A connection allowlist violation was reported.",
+		"Multiple connection allowlist violations were reported.",
+		"Connection allowlist violations were reported.",
+		"log_connection_allowlist_violations",
+	)
+}
+
+// patchConnectionAllowlist says which servers the service's documents may connect to, in the
+// header a browser enforces or in the one it only reports against.
+//
+// Where the service collects reports, violations are reported to it, unless the allowlist names
+// an endpoint of its own. The allowlist is copied rather than changed, being the caller's.
+func patchConnectionAllowlist(
+	mux *altshiftMux.Mux,
+	allowlist *connection_allowlist.ConnectionAllowlist,
+	enforced bool,
+	reporting bool,
+) error {
+	if mux == nil {
+		return altshiftErrors.NewWithTrace(nil_error.New("mux"))
+	}
+	if allowlist == nil {
+		return altshiftErrors.NewWithTrace(nil_error.New("connection allowlist"))
+	}
+
+	defaultDocumentHeaders := mux.DefaultDocumentHeaders
+	if defaultDocumentHeaders == nil {
+		return altshiftErrors.NewWithTrace(nil_error.NewWithInstance("map", "default document headers"))
+	}
+
+	patchedAllowlist := *allowlist
+	if reporting && patchedAllowlist.ReportTo == "" {
+		patchedAllowlist.ReportTo = connectionAllowlistEndpointName
+	}
+
+	value, err := patchedAllowlist.Serialize()
+	if err != nil {
+		return altshiftErrors.New(fmt.Errorf("connection allowlist serialize: %w", err), patchedAllowlist)
+	}
+
+	headerName := connection_allowlist.ReportOnlyHeaderName
+	if enforced {
+		headerName = connection_allowlist.HeaderName
+	}
+	defaultDocumentHeaders[headerName] = value
+
+	return nil
+}
+
 // logJsError logs what a page's own JavaScript reported, as an error the way the schema records
 // one rather than as the body it arrived as.
 func logJsError(
@@ -423,12 +488,12 @@ func jsUnhandledRejectionEndpoint() (*endpointPkg.Endpoint, error) {
 
 // patchReporting asks the browser to report what it blocks, and serves the endpoints the reports go
 // to -- the browser's own, and the ones a page's JavaScript posts its errors to.
-func patchReporting(mux *altshiftMux.Mux, integrityPolicyEnforced bool) error {
+func patchReporting(mux *altshiftMux.Mux, integrityPolicyEnforced bool, connectionAllowlist bool) error {
 	if mux == nil {
 		return altshiftErrors.NewWithTrace(nil_error.New("mux"))
 	}
 
-	if err := patchReportingHeaders(mux, integrityPolicyEnforced); err != nil {
+	if err := patchReportingHeaders(mux, integrityPolicyEnforced, connectionAllowlist); err != nil {
 		return fmt.Errorf("patch reporting headers: %w", err)
 	}
 
@@ -438,6 +503,9 @@ func patchReporting(mux *altshiftMux.Mux, integrityPolicyEnforced bool) error {
 		integrityEndpoint,
 		jsErrorEndpoint,
 		jsUnhandledRejectionEndpoint,
+	}
+	if connectionAllowlist {
+		makeEndpoints = append(makeEndpoints, connectionAllowlistEndpoint)
 	}
 
 	endpoints := make([]*endpointPkg.Endpoint, 0, len(makeEndpoints))

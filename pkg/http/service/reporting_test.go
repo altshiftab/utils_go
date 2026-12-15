@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/altshiftab/utils_go/pkg/http/service/service_config"
+	"github.com/altshiftab/utils_go/pkg/http/types/connection_allowlist"
 	"github.com/altshiftab/utils_go/pkg/http/types/http_context_extractor"
 	"github.com/altshiftab/utils_go/pkg/http/types/http_context_extractor/http_context_extractor_config"
 	altshiftHttpLogger "github.com/altshiftab/utils_go/pkg/log/http_logger"
@@ -131,5 +132,93 @@ func TestReportedUrlsAreMasked(t *testing.T) {
 				t.Errorf("the reported page was lost from the log: %s", logged)
 			}
 		})
+	}
+}
+
+// A connection allowlist violation is logged as what the browser said of it: which connection, of
+// which page, against which allowlist. The page is named by its full address, as in every report,
+// so what masks the others masks this one.
+//
+//nolint:paralleltest // Replaces the default logger, which is global.
+func TestConnectionAllowlistViolationIsLogged(t *testing.T) {
+	extractor := http_context_extractor.New(
+		http_context_extractor_config.WithMaskedUrlParams(
+			&schema.Url{Path: "/verification", Query: "token"},
+		),
+		http_context_extractor_config.WithMaskedRequestBodyUrls(
+			&schema.Url{Path: ConnectionAllowlistPath},
+		),
+	)
+
+	var buffer bytes.Buffer
+	logger := altshiftHttpLogger.New(
+		http_logger_config.WithLogLevel(slog.LevelDebug),
+		http_logger_config.WithHttpContextExtractor(extractor),
+		http_logger_config.WithWriter(&buffer),
+	)
+
+	previous := slog.Default()
+	slog.SetDefault(logger.Logger)
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	service, err := New(
+		service_config.WithEndpoints(noContentEndpoint()),
+		service_config.WithReporting(true),
+		service_config.WithConnectionAllowlist(&connection_allowlist.ConnectionAllowlist{ResponseOrigin: true}, true),
+	)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+
+	address := serveListener(t, service)
+
+	// What Chromium's ConnectionAllowlistViolationReportBody writes.
+	body := `[{"age":12,"type":"connection-allowlist","url":"` + reportedPageUrl + `",` +
+		`"user_agent":"ua","body":{"url":"` + reportedPageUrl + `",` +
+		`"connection":"https://other.example/collect","allowlist":["https://example.com"],` +
+		`"disposition":"enforce"}}]`
+
+	request, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"http://"+address+ConnectionAllowlistPath,
+		strings.NewReader(body),
+	)
+	if err != nil {
+		t.Fatalf("http new request with context: %v", err)
+	}
+	request.Header.Set("Content-Type", "application/reports+json")
+
+	response, err := (&http.Client{}).Do(request)
+	if err != nil {
+		t.Fatalf("client do: %v", err)
+	}
+	if response == nil {
+		t.Fatal("nil response")
+	}
+	defer func() { _ = response.Body.Close() }()
+
+	if response.StatusCode >= http.StatusBadRequest {
+		t.Fatalf("the report was refused with %d", response.StatusCode)
+	}
+
+	logged := buffer.String()
+
+	for _, expected := range []string{
+		"The page's connection allowlist blocked a connection to https://other.example/collect.",
+		`"connection_allowlist_violations":[{`,
+		`"connection":"https://other.example/collect"`,
+		`"allowlist":["https://example.com"]`,
+		`"disposition":"enforce"`,
+		"log_connection_allowlist_violations",
+		"/verification",
+	} {
+		if !strings.Contains(logged, expected) {
+			t.Errorf("the log lacks %q: %s", expected, logged)
+		}
+	}
+
+	if strings.Contains(logged, reportingTestToken) {
+		t.Errorf("the token reached the log: %s", logged)
 	}
 }

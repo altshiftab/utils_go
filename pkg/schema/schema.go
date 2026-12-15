@@ -5,6 +5,7 @@ import (
 	"net"
 	"strconv"
 
+	"github.com/altshiftab/utils_go/pkg/http/types/connection_allowlist"
 	csp "github.com/altshiftab/utils_go/pkg/http/types/content_security_policy"
 	"github.com/altshiftab/utils_go/pkg/http/types/integrity_policy"
 	"github.com/altshiftab/utils_go/pkg/http/types/reporting_api"
@@ -434,9 +435,10 @@ type Host struct {
 }
 
 type HttpReporting struct {
-	IntegrityViolations []*reporting_api.Report[*integrity_policy.IntegrityViolationReportBody] `json:"integrity_violations,omitzero"`
-	CspViolations       []*reporting_api.Report[*csp.CSPViolationReportBody]                    `json:"csp_violations,omitzero"`
-	CspReport           *csp.ReportEnvelope                                                     `json:"csp_report,omitzero"`
+	IntegrityViolations           []*reporting_api.Report[*integrity_policy.IntegrityViolationReportBody]               `json:"integrity_violations,omitzero"`
+	CspViolations                 []*reporting_api.Report[*csp.CSPViolationReportBody]                                  `json:"csp_violations,omitzero"`
+	CspReport                     *csp.ReportEnvelope                                                                   `json:"csp_report,omitzero"`
+	ConnectionAllowlistViolations []*reporting_api.Report[*connection_allowlist.ConnectionAllowlistViolationReportBody] `json:"connection_allowlist_violations,omitzero"`
 }
 
 type HttpRequest struct {

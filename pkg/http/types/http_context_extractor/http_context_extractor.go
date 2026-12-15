@@ -21,6 +21,7 @@ import (
 	"github.com/altshiftab/utils_go/pkg/http/mux/types/forwarded_headers"
 	altshiftHttpTypes "github.com/altshiftab/utils_go/pkg/http/types"
 	"github.com/altshiftab/utils_go/pkg/http/types/authorization"
+	"github.com/altshiftab/utils_go/pkg/http/types/connection_allowlist"
 	csp "github.com/altshiftab/utils_go/pkg/http/types/content_security_policy"
 	"github.com/altshiftab/utils_go/pkg/http/types/http_context_extractor/http_context_extractor_config"
 	"github.com/altshiftab/utils_go/pkg/http/types/integrity_policy"
@@ -1021,6 +1022,22 @@ func (e *Extractor) maskIntegrityViolationBody(
 	return &masked
 }
 
+// maskConnectionAllowlistViolationBody is the same for a connection allowlist violation. The
+// allowlist is the service's own header, and holds patterns rather than URLs.
+func (e *Extractor) maskConnectionAllowlistViolationBody(
+	body *connection_allowlist.ConnectionAllowlistViolationReportBody,
+) *connection_allowlist.ConnectionAllowlistViolationReportBody {
+	if body == nil {
+		return nil
+	}
+
+	masked := *body
+	masked.Url = e.MaskUrlString(body.Url)
+	masked.Connection = e.MaskUrlString(body.Connection)
+
+	return &masked
+}
+
 // maskReports copies a batch of reports, masking the document URL each one names and whatever URLs
 // its body names, the latter through the given function.
 func maskReports[T any](
@@ -1060,6 +1077,11 @@ func (e *Extractor) maskReporting(reporting *schema.HttpReporting) *schema.HttpR
 	masked := &schema.HttpReporting{
 		CspViolations:       maskReports(e, reporting.CspViolations, e.maskCspViolationBody),
 		IntegrityViolations: maskReports(e, reporting.IntegrityViolations, e.maskIntegrityViolationBody),
+		ConnectionAllowlistViolations: maskReports(
+			e,
+			reporting.ConnectionAllowlistViolations,
+			e.maskConnectionAllowlistViolationBody,
+		),
 	}
 
 	// The envelope the deprecated report-uri directive posts, which names the same URLs under the
