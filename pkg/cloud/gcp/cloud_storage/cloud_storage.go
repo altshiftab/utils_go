@@ -34,6 +34,9 @@ import (
 
 const Domain = "storage.googleapis.com"
 
+// altMedia is the value of the alt parameter that asks for an object's content rather than its metadata.
+const altMedia = "media"
+
 var defaultBaseUrl = &url.URL{
 	Scheme: "https",
 	Host:   Domain,
@@ -206,7 +209,48 @@ func (c *Client) DownloadObject(ctx context.Context, bucketName string, objectNa
 	u := *c.baseUrl
 	u.RawPath = u.Path + "b/" + url.PathEscape(bucketName) + "/o/" + url.PathEscape(objectName)
 	u.Path += "b/" + bucketName + "/o/" + objectName
-	u.RawQuery = url.Values{"alt": {"media"}}.Encode()
+	u.RawQuery = url.Values{"alt": {altMedia}}.Encode()
+	urlString := u.String()
+
+	options = slices.Concat(c.config.FetchOptions, options)
+	_, responseBody, err := altshiftHttpUtils.Fetch(ctx, urlString, options...)
+	if err != nil {
+		return nil, altshiftErrors.New(fmt.Errorf("fetch: %w", err), urlString)
+	}
+
+	return responseBody, nil
+}
+
+// DownloadObjectGeneration downloads the content of one generation of an object, as GetObject named it. Read together,
+// the two are a consistent read: the content is what that generation holds, never a later write's. A generation
+// replaced since, in a bucket that keeps no old ones, fails with a Non2xxStatusCodeError with status 404.
+func (c *Client) DownloadObjectGeneration(
+	ctx context.Context,
+	bucketName string,
+	objectName string,
+	generation int64,
+	options ...fetch_config.Option,
+) ([]byte, error) {
+	if bucketName == "" {
+		return nil, altshiftErrors.NewWithTrace(empty_error.New("bucket name"))
+	}
+	if objectName == "" {
+		return nil, altshiftErrors.NewWithTrace(empty_error.New("object name"))
+	}
+	if generation <= 0 {
+		return nil, altshiftErrors.NewWithTrace(
+			fmt.Errorf("%w: generation %d is not positive", altshiftErrors.ErrValidationError, generation),
+		)
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("context err: %w", err)
+	}
+
+	u := *c.baseUrl
+	u.RawPath = u.Path + "b/" + url.PathEscape(bucketName) + "/o/" + url.PathEscape(objectName)
+	u.Path += "b/" + bucketName + "/o/" + objectName
+	u.RawQuery = url.Values{"alt": {altMedia}, "generation": {strconv.FormatInt(generation, 10)}}.Encode()
 	urlString := u.String()
 
 	options = slices.Concat(c.config.FetchOptions, options)
@@ -422,7 +466,7 @@ func (c *Client) CopyObject(
 // The metadata should have at least its Name field set. The data parameter contains
 // the object content, and contentType specifies its MIME type.
 func (c *Client) InsertObject(ctx context.Context, bucketName string, metadata *object.Object, data []byte, contentType string, options ...fetch_config.Option) (*object.Object, error) {
-	insertedObject, _, err := c.insertObject(ctx, bucketName, metadata, data, contentType, false, options...)
+	insertedObject, _, err := c.insertObject(ctx, bucketName, metadata, data, contentType, nil, options...)
 	if err != nil {
 		return nil, fmt.Errorf("insert object: %w", err)
 	}
@@ -440,7 +484,8 @@ func (c *Client) InsertObject(ctx context.Context, bucketName string, metadata *
 // thing written again, and where writing it again is not harmless: replacing an
 // object deletes the generation readers of it may hold.
 func (c *Client) InsertObjectIfAbsent(ctx context.Context, bucketName string, metadata *object.Object, data []byte, contentType string, options ...fetch_config.Option) (*object.Object, bool, error) {
-	insertedObject, inserted, err := c.insertObject(ctx, bucketName, metadata, data, contentType, true, options...)
+	absent := int64(0)
+	insertedObject, inserted, err := c.insertObject(ctx, bucketName, metadata, data, contentType, &absent, options...)
 	if err != nil {
 		return nil, false, fmt.Errorf("insert object: %w", err)
 	}
@@ -448,7 +493,35 @@ func (c *Client) InsertObjectIfAbsent(ctx context.Context, bucketName string, me
 	return insertedObject, inserted, nil
 }
 
-func (c *Client) insertObject(ctx context.Context, bucketName string, metadata *object.Object, data []byte, contentType string, onlyIfAbsent bool, options ...fetch_config.Option) (*object.Object, bool, error) {
+// InsertObjectIfGeneration uploads an object only while generation is the name's live generation, zero meaning the
+// name is unused, and reports whether it did. It is the write half of a compare-and-swap: a caller that read an object
+// at a generation, and decides what to write from what it read, writes only if no one has written the name since. A
+// name written in between is left as it is, and the caller reads it again.
+func (c *Client) InsertObjectIfGeneration(
+	ctx context.Context,
+	bucketName string,
+	metadata *object.Object,
+	data []byte,
+	contentType string,
+	generation int64,
+	options ...fetch_config.Option,
+) (*object.Object, bool, error) {
+	if generation < 0 {
+		return nil, false, altshiftErrors.NewWithTrace(
+			fmt.Errorf("%w: generation %d is negative", altshiftErrors.ErrValidationError, generation),
+		)
+	}
+	insertedObject, inserted, err := c.insertObject(ctx, bucketName, metadata, data, contentType, &generation, options...)
+	if err != nil {
+		return nil, false, fmt.Errorf("insert object: %w", err)
+	}
+
+	return insertedObject, inserted, nil
+}
+
+// insertObject uploads the object, and only while ifGeneration is the name's live generation when it is given; a
+// precondition that fails is reported as not inserted, without an error.
+func (c *Client) insertObject(ctx context.Context, bucketName string, metadata *object.Object, data []byte, contentType string, ifGeneration *int64, options ...fetch_config.Option) (*object.Object, bool, error) {
 	if bucketName == "" {
 		return nil, false, altshiftErrors.NewWithTrace(empty_error.New("bucket name"))
 	}
@@ -500,8 +573,8 @@ func (c *Client) insertObject(ctx context.Context, bucketName string, metadata *
 	u.RawPath = u.Path + "b/" + url.PathEscape(bucketName) + "/o"
 	u.Path += "b/" + bucketName + "/o"
 	query := url.Values{"uploadType": {"multipart"}}
-	if onlyIfAbsent {
-		query.Set("ifGenerationMatch", "0")
+	if ifGeneration != nil {
+		query.Set("ifGenerationMatch", strconv.FormatInt(*ifGeneration, 10))
 	}
 	u.RawQuery = query.Encode()
 	urlString := u.String()
@@ -520,9 +593,9 @@ func (c *Client) insertObject(ctx context.Context, bucketName string, metadata *
 
 	_, insertedObject, err := altshiftHttpUtils.FetchJson[*object.Object](ctx, urlString, options...)
 	if err != nil {
-		// The name being taken is the precondition doing its work, not a
-		// failure: what is there is what would have been written.
-		if onlyIfAbsent {
+		// The precondition failing is it doing its work, not a failure: the
+		// name was written by someone else, and the caller decides what next.
+		if ifGeneration != nil {
 			if non2xxError, ok := errors.AsType[*altshiftHttpErrors.Non2xxStatusCodeError](err); ok &&
 				non2xxError.StatusCode == http.StatusPreconditionFailed {
 				return nil, false, nil

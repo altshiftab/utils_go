@@ -260,7 +260,7 @@ func (r *Reader) open() error {
 	target := *r.client.baseUrl
 	target.RawPath = target.Path + "b/" + url.PathEscape(r.bucketName) + "/o/" + url.PathEscape(r.objectName)
 	target.Path += "b/" + r.bucketName + "/o/" + r.objectName
-	query := url.Values{"alt": {"media"}}
+	query := url.Values{"alt": {altMedia}}
 	if r.generation != 0 {
 		query.Set("generation", strconv.FormatInt(r.generation, 10))
 	}

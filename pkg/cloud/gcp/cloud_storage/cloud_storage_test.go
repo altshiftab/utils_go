@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/cloud_storage/types/bucket_list"
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/cloud_storage/types/object"
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/cloud_storage/types/object_list"
+	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
 	"github.com/altshiftab/utils_go/pkg/http/types/fetch_config"
 )
 
@@ -892,5 +895,137 @@ func TestInsertObjectHasNoPrecondition(t *testing.T) {
 
 	if precondition != "" {
 		t.Errorf("ifGenerationMatch: got %q, want it unset", precondition)
+	}
+}
+
+func TestInsertObjectIfGeneration(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name             string
+		generation       int64
+		statusCode       int
+		wantPrecondition string
+		wantInserted     bool
+		wantErr          bool
+	}{
+		{name: "the generation read", generation: 1700000000000001, statusCode: http.StatusOK, wantPrecondition: "1700000000000001", wantInserted: true},
+		{name: "unused name", generation: 0, statusCode: http.StatusOK, wantPrecondition: "0", wantInserted: true},
+		{name: "written since", generation: 1700000000000001, statusCode: http.StatusPreconditionFailed, wantPrecondition: "1700000000000001"},
+		{name: "a real failure", generation: 1700000000000001, statusCode: http.StatusInternalServerError, wantErr: true},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			var precondition string
+			client := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+				precondition = r.URL.Query().Get("ifGenerationMatch")
+				if testCase.statusCode != http.StatusOK {
+					w.WriteHeader(testCase.statusCode)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if err := json.MarshalWrite(w, &object.Object{Name: "session.json", Generation: "1700000000000002"}); err != nil {
+					t.Errorf("json marshal write: %v", err)
+				}
+			})
+
+			insertedObject, inserted, err := client.InsertObjectIfGeneration(
+				context.Background(),
+				"my-bucket",
+				&object.Object{Name: "session.json"},
+				[]byte("{}"),
+				"application/json",
+				testCase.generation,
+			)
+			if testCase.wantErr {
+				if err == nil {
+					t.Fatal("expected an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("insert object if generation: %v", err)
+			}
+			if precondition != testCase.wantPrecondition {
+				t.Errorf("ifGenerationMatch: got %q, want %q", precondition, testCase.wantPrecondition)
+			}
+			if inserted != testCase.wantInserted {
+				t.Errorf("inserted: got %v, want %v", inserted, testCase.wantInserted)
+			}
+			if inserted && (insertedObject == nil || insertedObject.Generation != "1700000000000002") {
+				t.Errorf("object: got %v, want the new generation", insertedObject)
+			}
+		})
+	}
+}
+
+func TestInsertObjectIfGeneration_NegativeGeneration(t *testing.T) {
+	t.Parallel()
+
+	_, _, err := NewClient().InsertObjectIfGeneration(
+		context.Background(), "my-bucket", &object.Object{Name: "a"}, []byte("x"), "text/plain", -1,
+	)
+	if !errors.Is(err, altshiftErrors.ErrValidationError) {
+		t.Fatalf("got %v, want a validation error", err)
+	}
+}
+
+func TestDownloadObjectGeneration(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name       string
+		bucket     string
+		object     string
+		generation int64
+		statusCode int
+		wantBody   string
+		wantErr    bool
+	}{
+		{name: "the generation", bucket: "my-bucket", object: "session.json", generation: 42, statusCode: http.StatusOK, wantBody: "generation 42"},
+		{name: "replaced since", bucket: "my-bucket", object: "session.json", generation: 41, statusCode: http.StatusNotFound, wantErr: true},
+		{name: "no generation", bucket: "my-bucket", object: "session.json", generation: 0, wantErr: true},
+		{name: "no bucket", object: "session.json", generation: 42, wantErr: true},
+		{name: "no object", bucket: "my-bucket", generation: 42, wantErr: true},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			client := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+				query := r.URL.Query()
+				if query.Get("alt") != "media" {
+					t.Errorf("alt: got %q, want media", query.Get("alt"))
+				}
+				if query.Get("generation") != strconv.FormatInt(testCase.generation, 10) {
+					t.Errorf("generation: got %q, want %d", query.Get("generation"), testCase.generation)
+				}
+				if testCase.statusCode != http.StatusOK {
+					w.WriteHeader(testCase.statusCode)
+					return
+				}
+				if _, err := w.Write([]byte("generation " + strconv.FormatInt(testCase.generation, 10))); err != nil {
+					t.Errorf("write: %v", err)
+				}
+			})
+
+			data, err := client.DownloadObjectGeneration(context.Background(), testCase.bucket, testCase.object, testCase.generation)
+			if testCase.wantErr {
+				if err == nil {
+					t.Fatal("expected an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("download object generation: %v", err)
+			}
+			if string(data) != testCase.wantBody {
+				t.Errorf("body: got %q, want %q", data, testCase.wantBody)
+			}
+		})
 	}
 }
