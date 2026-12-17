@@ -77,6 +77,9 @@ type Config struct {
 	// TrustClientHeaders makes the client of a request X-Client-Ip-Address, and the log record what
 	// the other client headers say. See WithTrustClientHeaders.
 	TrustClientHeaders bool
+	// MaxStoredResponseBodySize is how much of each response's body the mux keeps for the request's
+	// log line; zero keeps all of it. See WithMaxStoredResponseBodySize.
+	MaxStoredResponseBodySize int
 	// TrustedProxies are the address ranges of proxies further out than the ones ForwardedForHops
 	// counts, whose X-Forwarded-For entries are trusted to name who connected to them. See
 	// WithTrustedProxies.
@@ -272,6 +275,16 @@ func WithTrustForwardedHost(trustForwardedHost bool) Option {
 func WithTrustForwardedFor(trustForwardedFor bool) Option {
 	return func(config *Config) {
 		config.TrustForwardedFor = trustForwardedFor
+	}
+}
+
+// WithMaxStoredResponseBodySize bounds how much of each response's body the mux keeps for the
+// request's log line, which renders only its start; by default it keeps all of it, until the request
+// ends. A service that serves large bodies -- files, attachments -- sets it, so that each response is
+// not held in memory a second time while it is written; see mux.Mux.MaxStoredResponseBodySize.
+func WithMaxStoredResponseBodySize(size int) Option {
+	return func(config *Config) {
+		config.MaxStoredResponseBodySize = size
 	}
 }
 

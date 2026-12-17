@@ -540,6 +540,7 @@ func New(options ...service_config.Option) (*Service, error) {
 	serviceMux.ForwardedForHops = config.ForwardedForHops
 	serviceMux.TrustClientHeaders = config.TrustClientHeaders
 	serviceMux.TrustedProxies = config.TrustedProxies
+	serviceMux.MaxStoredResponseBodySize = config.MaxStoredResponseBodySize
 
 	if err := patchMux(serviceMux, config); err != nil {
 		return nil, fmt.Errorf("patch mux: %w", err)
