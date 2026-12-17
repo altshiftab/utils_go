@@ -167,8 +167,10 @@ func (c *Config) doRetrieveToken(ctx context.Context, v url.Values, authStyle en
 
 	body := []byte(v.Encode())
 
+	// Private: the request carries the client's secret and a code or a refresh token, the response the tokens.
 	options := append(
 		[]fetch_config.Option{
+			fetch_config.WithPrivate(true),
 			fetch_config.WithMethod("POST"),
 			fetch_config.WithHeaders(headers),
 			fetch_config.WithBody(body),

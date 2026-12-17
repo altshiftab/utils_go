@@ -101,7 +101,12 @@ func (c *Client) AccessSecretVersion(ctx context.Context, versionName string, op
 
 	// Fetched and read here rather than by FetchJson, which puts a body it cannot read into its error: this one is a
 	// secret.
-	options = append(append(slices.Clip(c.config.FetchOptions), options...), fetch_config.WithMethod(http.MethodGet))
+	options = slices.Concat(
+		[]fetch_config.Option{fetch_config.WithPrivate(true)},
+		c.config.FetchOptions,
+		options,
+		[]fetch_config.Option{fetch_config.WithMethod(http.MethodGet)},
+	)
 	_, body, err := altshiftHttpUtils.Fetch(ctx, urlString, options...)
 	if err != nil {
 		return nil, altshiftErrors.New(fmt.Errorf("fetch: %w", err), urlString)
@@ -168,7 +173,13 @@ func (c *Client) AddSecretVersion(ctx context.Context, secretName string, data [
 		DataCrc32c: strconv.FormatUint(uint64(crc32.Checksum(data, castagnoli)), 10),
 	}}
 
-	options = append(append(slices.Clip(c.config.FetchOptions), options...), fetch_config.WithMethod(http.MethodPost))
+	// Private, the request's body being the secret.
+	options = slices.Concat(
+		[]fetch_config.Option{fetch_config.WithPrivate(true)},
+		c.config.FetchOptions,
+		options,
+		[]fetch_config.Option{fetch_config.WithMethod(http.MethodPost)},
+	)
 	_, response, err := altshiftHttpUtils.FetchJsonWithBody[*versionResponse](ctx, urlString, body, options...)
 	if err != nil {
 		return "", altshiftErrors.New(fmt.Errorf("fetch json with body: %w", err), urlString)

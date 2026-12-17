@@ -67,6 +67,7 @@ func (s *TokenSource) Token() (*token.Token, error) {
 
 	options := append(
 		[]fetch_config.Option{
+			fetch_config.WithPrivate(true),
 			fetch_config.WithMethod(http.MethodPost),
 			fetch_config.WithHeaders(map[string]string{"Content-Type": "application/x-www-form-urlencoded"}),
 			fetch_config.WithBody([]byte(form.Encode())),

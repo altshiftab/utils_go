@@ -381,7 +381,7 @@ func (c *Client) OpenAttachmentContent(
 	response, _, err := altshiftHttpUtils.Fetch(
 		ctx,
 		urlString,
-		append(c.fetchOptions("", options), fetch_config.WithSkipReadResponseBody(true))...,
+		append(c.fetchOptions("", options), fetch_config.WithSkipReadResponseBody(true), fetch_config.WithPrivate(true))...,
 	)
 	if err != nil {
 		return nil, altshiftErrors.New(fmt.Errorf("fetch: %w", err), urlString)
