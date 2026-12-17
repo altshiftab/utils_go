@@ -23,8 +23,12 @@ type Config struct {
 	SkipErrorOnStatus    bool
 	// MaxResponseBodySize bounds the bytes read from a response body; zero reads it whole, and it has no effect when the body is left unread.
 	MaxResponseBodySize int64
-	RetryConfig         *retry_config.Config
-	HttpClient          *http.Client
+	// Private marks an exchange whose content is not to be written anywhere it need not be: mail, files, secrets,
+	// what was searched for. An error from it carries no body, no value the JSON decoder quotes, and only its URL's
+	// scheme, host and path: in its message the scheme and host alone, in the HTTP context attached to it no query.
+	Private     bool
+	RetryConfig *retry_config.Config
+	HttpClient  *http.Client
 }
 
 func New(options ...Option) *Config {
@@ -83,6 +87,13 @@ func WithSkipErrorOnStatus(skipErrorOnStatus bool) Option {
 func WithMaxResponseBodySize(size int64) Option {
 	return func(configuration *Config) {
 		configuration.MaxResponseBodySize = size
+	}
+}
+
+// WithPrivate marks the exchange private; see Config.Private.
+func WithPrivate(private bool) Option {
+	return func(configuration *Config) {
+		configuration.Private = private
 	}
 }
 

@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,6 +15,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -157,6 +160,14 @@ func fetch(ctx context.Context, request *http.Request, fetchConfig *fetch_config
 	}()
 
 	ctxWithHttpContext := altshiftHttpContext.WithHttpContextValue(context.Background(), httpContext)
+	// What an error carries of the exchange, taken when the error is made: all of it, or for a private exchange its
+	// request and response without bodies and its URL without the query.
+	errorContext := func() context.Context {
+		if !fetchConfig.Private {
+			return ctxWithHttpContext
+		}
+		return altshiftHttpContext.WithHttpContextValue(context.Background(), privateHttpContext(httpContext))
+	}
 
 	trace := &httptrace.ClientTrace{
 		GotConn: func(info httptrace.GotConnInfo) {
@@ -171,17 +182,21 @@ func fetch(ctx context.Context, request *http.Request, fetchConfig *fetch_config
 	response, err := fetchConfig.HttpClient.Do(request) //nolint:gosec // generic fetch utility; fetching caller-supplied URLs is intended
 	httpContext.Response = response
 	if err != nil {
+		doErr := err
+		if fetchConfig.Private {
+			doErr = privateUrlError(doErr)
+		}
 		return nil, nil, altshiftErrors.NewWithTraceCtx(
-			ctxWithHttpContext,
-			fmt.Errorf("http client do: %w", err),
+			errorContext(),
+			fmt.Errorf("http client do: %w", doErr),
 		)
 	}
 	if response == nil {
-		return nil, nil, altshiftErrors.NewWithTraceCtx(ctxWithHttpContext, nil_error.New("http response"))
+		return nil, nil, altshiftErrors.NewWithTraceCtx(errorContext(), nil_error.New("http response"))
 	}
 	responseBody := response.Body
 	if utils.IsNil(responseBody) {
-		return nil, nil, altshiftErrors.NewWithTraceCtx(ctxWithHttpContext, nil_error.New("http response body"))
+		return nil, nil, altshiftErrors.NewWithTraceCtx(errorContext(), nil_error.New("http response body"))
 	}
 
 	var responseBodyData []byte
@@ -193,7 +208,7 @@ func fetch(ctx context.Context, request *http.Request, fetchConfig *fetch_config
 		limited := limit > 0 && limit < math.MaxInt64
 		if limited && response.ContentLength > limit {
 			return response, nil, altshiftErrors.NewWithTraceCtx(
-				ctxWithHttpContext,
+				errorContext(),
 				fmt.Errorf("%w: content length %d, limit %d", altshiftHttpErrors.ErrResponseBodyTooLarge, response.ContentLength, limit),
 			)
 		}
@@ -206,13 +221,13 @@ func fetch(ctx context.Context, request *http.Request, fetchConfig *fetch_config
 		responseBodyData, err = io.ReadAll(reader)
 		if err != nil {
 			return response, nil, altshiftErrors.NewWithTraceCtx(
-				ctxWithHttpContext,
+				errorContext(),
 				fmt.Errorf("io read all (response body): %w", err),
 			)
 		}
 		if limited && int64(len(responseBodyData)) > limit {
 			return response, nil, altshiftErrors.NewWithTraceCtx(
-				ctxWithHttpContext,
+				errorContext(),
 				fmt.Errorf("%w: more than %d bytes", altshiftHttpErrors.ErrResponseBodyTooLarge, limit),
 			)
 		}
@@ -238,13 +253,96 @@ func fetch(ctx context.Context, request *http.Request, fetchConfig *fetch_config
 				closeResponseBody(ctx, responseBody)
 			}
 			return response, responseBodyData, altshiftErrors.NewWithTraceCtx(
-				ctxWithHttpContext,
+				errorContext(),
 				&altshiftHttpErrors.Non2xxStatusCodeError{StatusCode: response.StatusCode},
 			)
 		}
 	}
 
 	return response, responseBodyData, nil
+}
+
+// privateHttpContext is what an error from a private exchange carries of it: the request and the response without
+// their bodies, and the URL without its query. The request is a copy, so the one in flight is not changed.
+func privateHttpContext(httpContext *altshiftHttpTypes.HttpContext) *altshiftHttpTypes.HttpContext {
+	if httpContext == nil {
+		return nil
+	}
+
+	private := &altshiftHttpTypes.HttpContext{
+		Started:       httpContext.Started,
+		TlsContext:    httpContext.TlsContext,
+		LocalAddr:     httpContext.LocalAddr,
+		RemoteAddr:    httpContext.RemoteAddr,
+		ClientAddress: httpContext.ClientAddress,
+	}
+	if request := httpContext.Request; request != nil {
+		privateRequest := request.Clone(context.Background())
+		privateRequest.Body = nil
+		privateRequest.GetBody = nil
+		if requestUrl := privateRequest.URL; requestUrl != nil {
+			requestUrl.RawQuery = ""
+			requestUrl.ForceQuery = false
+			requestUrl.Fragment = ""
+			requestUrl.RawFragment = ""
+			requestUrl.User = nil
+		}
+		private.Request = privateRequest
+	}
+	if response := httpContext.Response; response != nil {
+		privateResponse := &http.Response{
+			Status:        response.Status,
+			StatusCode:    response.StatusCode,
+			Proto:         response.Proto,
+			ProtoMajor:    response.ProtoMajor,
+			ProtoMinor:    response.ProtoMinor,
+			Header:        response.Header.Clone(),
+			ContentLength: response.ContentLength,
+			Request:       private.Request,
+		}
+		private.Response = privateResponse
+	}
+
+	return private
+}
+
+// privateUrlError is err with the URL it names cut to its scheme and host, as http.Client's *url.Error otherwise
+// writes the whole URL, query and all, into its message.
+func privateUrlError(err error) error {
+	urlError, ok := errors.AsType[*url.Error](err)
+	if !ok || urlError == nil {
+		return err
+	}
+
+	privateUrl := ""
+	if parsed, parseErr := url.Parse(urlError.URL); parseErr == nil && parsed != nil {
+		privateUrl = (&url.URL{Scheme: parsed.Scheme, Host: parsed.Host}).String()
+	}
+
+	return &url.Error{Op: urlError.Op, URL: privateUrl, Err: urlError.Err}
+}
+
+// errPrivateJson stands for a JSON error of a kind privateJsonError does not know how to tell without its value.
+var errPrivateJson = errors.New("json: a value could not be decoded or encoded")
+
+// privateJsonError is a JSON error that says where decoding or encoding failed and on what type, but not the value,
+// which the decoder quotes, and which its inner error, a conversion's or a method's, may quote too.
+func privateJsonError(err error) error {
+	if semanticError, ok := errors.AsType[*json.SemanticError](err); ok && semanticError != nil {
+		return &json.SemanticError{
+			ByteOffset:  semanticError.ByteOffset,
+			JSONPointer: semanticError.JSONPointer,
+			JSONKind:    semanticError.JSONKind,
+			GoType:      semanticError.GoType,
+		}
+	}
+	if syntacticError, ok := errors.AsType[*jsontext.SyntacticError](err); ok && syntacticError != nil {
+		return &jsontext.SyntacticError{
+			ByteOffset:  syntacticError.ByteOffset,
+			JSONPointer: syntacticError.JSONPointer,
+		}
+	}
+	return errPrivateJson
 }
 
 func fetchWithRetryConfig(
@@ -446,6 +544,12 @@ func FetchJson[U any](ctx context.Context, url string, options ...fetch_config.O
 
 	var responseValue U
 	if err = json.Unmarshal(responseBody, &responseValue); err != nil {
+		if fetchConfig.Private {
+			return response, zero, altshiftErrors.NewWithTrace(
+				fmt.Errorf("json unmarshal (response body): %w", privateJsonError(err)),
+				len(responseBody),
+			)
+		}
 		return response, zero, altshiftErrors.NewWithTrace(
 			fmt.Errorf("json unmarshal (response body): %w", err),
 			responseBody,
@@ -471,6 +575,9 @@ func FetchJsonWithBody[U any, T any](ctx context.Context, url string, bodyValue 
 		var err error
 		requestBody, err = json.Marshal(bodyValue)
 		if err != nil {
+			if fetch_config.New(options...).Private {
+				return nil, zero, altshiftErrors.NewWithTrace(fmt.Errorf("json marshal (body value): %w", privateJsonError(err)))
+			}
 			return nil, zero, altshiftErrors.NewWithTrace(
 				fmt.Errorf("json marshal (body value): %w", err),
 				bodyValue,

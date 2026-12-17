@@ -32,6 +32,9 @@ func TestNewDefaults(t *testing.T) {
 	if config.SkipErrorOnStatus {
 		t.Error("SkipErrorOnStatus = true, want false")
 	}
+	if config.Private {
+		t.Error("Private = true, want false")
+	}
 	if config.RetryConfig != nil {
 		t.Errorf("RetryConfig = %v, want nil", config.RetryConfig)
 	}
@@ -60,6 +63,7 @@ func TestNewOptions(t *testing.T) {
 		WithBody(body),
 		WithSkipReadResponseBody(true),
 		WithSkipErrorOnStatus(true),
+		WithPrivate(true),
 		WithRetryConfig(retryConfig),
 		WithHttpClient(httpClient),
 	)
@@ -78,6 +82,9 @@ func TestNewOptions(t *testing.T) {
 	}
 	if !config.SkipErrorOnStatus {
 		t.Error("SkipErrorOnStatus = false, want true")
+	}
+	if !config.Private {
+		t.Error("Private = false, want true")
 	}
 	if config.RetryConfig != retryConfig {
 		t.Errorf("RetryConfig = %p, want %p", config.RetryConfig, retryConfig)

@@ -1,0 +1,147 @@
+package utils_test
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	altshiftContext "github.com/altshiftab/utils_go/pkg/context"
+	"github.com/altshiftab/utils_go/pkg/http/types/fetch_config"
+	"github.com/altshiftab/utils_go/pkg/http/types/http_context_extractor"
+	altshiftHttpUtils "github.com/altshiftab/utils_go/pkg/http/utils"
+	"github.com/altshiftab/utils_go/pkg/log/http_logger"
+	"github.com/altshiftab/utils_go/pkg/log/http_logger/http_logger_config"
+)
+
+// sentinel stands for what a private exchange carries: a mail's subject, a search, a secret.
+const sentinel = "SENTINEL-PRIVATE-7f3c"
+
+// logged is what the error is written as by a logger that masks nothing, so that only the private option keeps the
+// sentinel out of it.
+func logged(t *testing.T, err error) string {
+	t.Helper()
+
+	var buffer bytes.Buffer
+	logger := http_logger.New(
+		http_logger_config.WithWriter(&buffer),
+		http_logger_config.WithHttpContextExtractor(http_context_extractor.New()),
+	)
+	logger.ErrorContext(altshiftContext.WithError(context.Background(), err), "The fetch failed.")
+	return buffer.String()
+}
+
+func TestFetch_Private(t *testing.T) {
+	t.Parallel()
+
+	serve := func(status int, body string) *httptest.Server {
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+			writer.Header().Set("Content-Type", "application/json")
+			writer.WriteHeader(status)
+			_, _ = writer.Write([]byte(body))
+		}))
+		t.Cleanup(server.Close)
+		return server
+	}
+
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closedUrl := closed.URL
+	closed.Close()
+
+	type number struct {
+		N int `json:"n"`
+	}
+	type moment struct {
+		T time.Time `json:"t"`
+	}
+	type unencodable struct {
+		S string   `json:"s"`
+		C chan int `json:"c"`
+	}
+
+	testCases := []struct {
+		name  string
+		fetch func(ctx context.Context, private bool) error
+	}{
+		{
+			name: "a value of the wrong type, which the decoder quotes",
+			fetch: func(ctx context.Context, private bool) error {
+				server := serve(http.StatusOK, `{"n":"`+sentinel+`"}`)
+				_, _, err := altshiftHttpUtils.FetchJson[*number](ctx, server.URL, fetch_config.WithPrivate(private))
+				return err
+			},
+		},
+		{
+			name: "a conversion that fails, whose error quotes the value",
+			fetch: func(ctx context.Context, private bool) error {
+				server := serve(http.StatusOK, `{"t":"`+sentinel+`"}`)
+				_, _, err := altshiftHttpUtils.FetchJson[*moment](ctx, server.URL, fetch_config.WithPrivate(private))
+				return err
+			},
+		},
+		{
+			name: "a body that is not JSON",
+			fetch: func(ctx context.Context, private bool) error {
+				server := serve(http.StatusOK, `{"n":"`+sentinel+`", x}`)
+				_, _, err := altshiftHttpUtils.FetchJson[*number](ctx, server.URL, fetch_config.WithPrivate(private))
+				return err
+			},
+		},
+		{
+			name: "a request that never reaches the server, with a query",
+			fetch: func(ctx context.Context, private bool) error {
+				_, _, err := altshiftHttpUtils.Fetch(ctx, closedUrl+"/search?q="+sentinel, fetch_config.WithPrivate(private))
+				return err
+			},
+		},
+		{
+			name: "a refusal with a body, to a URL with a query",
+			fetch: func(ctx context.Context, private bool) error {
+				server := serve(http.StatusInternalServerError, `{"message":"`+sentinel+`"}`)
+				_, _, err := altshiftHttpUtils.Fetch(ctx, server.URL+"/search?q="+sentinel, fetch_config.WithPrivate(private))
+				return err
+			},
+		},
+		{
+			name: "a request body that cannot be encoded",
+			fetch: func(ctx context.Context, private bool) error {
+				server := serve(http.StatusOK, `{}`)
+				_, _, err := altshiftHttpUtils.FetchJsonWithBody[*number](
+					ctx, server.URL, &unencodable{S: sentinel}, fetch_config.WithPrivate(private),
+				)
+				return err
+			},
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+
+			// Without the option the sentinel is written, so the case can see it at all.
+			publicErr := testCase.fetch(ctx, false)
+			if publicErr == nil {
+				t.Fatal("no error")
+			}
+			if !strings.Contains(publicErr.Error()+logged(t, publicErr), sentinel) {
+				t.Fatal("the sentinel is not written even without the option, so the case proves nothing")
+			}
+
+			privateErr := testCase.fetch(ctx, true)
+			if privateErr == nil {
+				t.Fatal("no error when private")
+			}
+			if strings.Contains(privateErr.Error(), sentinel) {
+				t.Errorf("the error's message carries the sentinel: %s", privateErr.Error())
+			}
+			if line := logged(t, privateErr); strings.Contains(line, sentinel) {
+				t.Errorf("the logged error carries the sentinel: %s", line)
+			}
+		})
+	}
+}
