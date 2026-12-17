@@ -18,6 +18,9 @@ func TestNew(t *testing.T) {
 	if len(defaults.MetadataHeaders) != 0 {
 		t.Errorf("default MetadataHeaders len = %d, want 0", len(defaults.MetadataHeaders))
 	}
+	if defaults.Fields != "" {
+		t.Errorf("default Fields = %q, want empty", defaults.Fields)
+	}
 	if len(defaults.FetchOptions) != 0 {
 		t.Errorf("default FetchOptions len = %d, want 0", len(defaults.FetchOptions))
 	}
@@ -25,8 +28,12 @@ func TestNew(t *testing.T) {
 	config := New(
 		WithFormat(FormatFull),
 		WithMetadataHeaders("From", "Subject"),
+		WithFields("id,labelIds"),
 		WithFetchOptions(fetch_config.WithMethod(http.MethodPost)),
 	)
+	if config.Fields != "id,labelIds" {
+		t.Errorf("Fields = %q, want %q", config.Fields, "id,labelIds")
+	}
 	if config.Format != FormatFull {
 		t.Errorf("Format = %q, want %q", config.Format, FormatFull)
 	}

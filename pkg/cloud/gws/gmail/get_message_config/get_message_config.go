@@ -16,7 +16,10 @@ const (
 type Config struct {
 	Format          Format
 	MetadataHeaders []string
-	FetchOptions    []fetch_config.Option
+	// Fields is a partial response: the message's fields to return, in Google's fields syntax, such as
+	// "id,payload(partId,filename,body(size,attachmentId))". Empty returns the whole of the format.
+	Fields       string
+	FetchOptions []fetch_config.Option
 }
 
 type Option func(*Config)
@@ -39,6 +42,13 @@ func WithFormat(format Format) Option {
 func WithMetadataHeaders(metadataHeaders ...string) Option {
 	return func(config *Config) {
 		config.MetadataHeaders = append(config.MetadataHeaders, metadataHeaders...)
+	}
+}
+
+// WithFields asks for only the given fields of the message; see Config.Fields.
+func WithFields(fields string) Option {
+	return func(config *Config) {
+		config.Fields = fields
 	}
 }
 

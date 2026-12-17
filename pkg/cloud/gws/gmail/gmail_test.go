@@ -915,6 +915,50 @@ func TestGetMessage_WithFormatAndMetadataHeaders(t *testing.T) {
 	}
 }
 
+// A partial response is asked for with fields, and only when one is given.
+func TestGetMessage_Fields(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name    string
+		options []get_message_config.Option
+		want    string
+		present bool
+	}{
+		{name: "none", present: false},
+		{
+			name:    "the parts' sizes and attachment ids",
+			options: []get_message_config.Option{get_message_config.WithFields("id,payload(partId,filename,body(size,attachmentId))")},
+			want:    "id,payload(partId,filename,body(size,attachmentId))",
+			present: true,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			client := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+				fields, present := r.URL.Query()["fields"]
+				if present != testCase.present {
+					t.Errorf("fields present = %t, want %t", present, testCase.present)
+				}
+				if present && (len(fields) != 1 || fields[0] != testCase.want) {
+					t.Errorf("fields = %v, want [%s]", fields, testCase.want)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if err := json.MarshalWrite(w, &message.Message{Id: "msg-123"}); err != nil {
+					t.Errorf("marshal: %v", err)
+				}
+			})
+
+			if _, err := client.GetMessage(context.Background(), "me", "msg-123", testCase.options...); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
 func TestGetMessage_EmptyUserId(t *testing.T) {
 	t.Parallel()
 

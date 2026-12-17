@@ -330,6 +330,9 @@ func (c *Client) GetMessage(ctx context.Context, userId string, messageId string
 	for _, header := range getMessageConfig.MetadataHeaders {
 		query.Add("metadataHeaders", header)
 	}
+	if getMessageConfig.Fields != "" {
+		query.Set("fields", getMessageConfig.Fields)
+	}
 
 	return rest.GetJson[message.Message](
 		ctx,
