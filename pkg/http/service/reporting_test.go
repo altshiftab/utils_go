@@ -23,6 +23,9 @@ const reportingTestToken = "zhhjetavkELn1GOhywaXHdOatMAmhMro6ksgHu2XP7o" //nolin
 // What the address of a connection carries in its path, which a report of the connection names.
 const reportingTestPathSecret = "kq3VnT8sXw2LpRz9" //nolint:gosec // G101: a stand-in, not a secret.
 
+// What the address of a connection carries in its query, which no service names beforehand.
+const reportingTestQuerySecret = "Zp4wQx7LmN2vBt9K" //nolint:gosec // G101: a stand-in, not a secret.
+
 const reportedPageUrl = "https://example.com/verification?token=" + reportingTestToken
 
 // A report says what a browser blocked on a page, and names that page by its full address. Where
@@ -183,7 +186,8 @@ func TestConnectionAllowlistViolationIsLogged(t *testing.T) {
 	// What Chromium's ConnectionAllowlistViolationReportBody writes.
 	body := `[{"age":12,"type":"connection-allowlist","url":"` + reportedPageUrl + `",` +
 		`"user_agent":"ua","body":{"url":"` + reportedPageUrl + `",` +
-		`"connection":"https://other.example/collect/` + reportingTestPathSecret + `","allowlist":["https://example.com"],` +
+		`"connection":"https://other.example/collect/` + reportingTestPathSecret + `?code=` + reportingTestQuerySecret + `#state",` +
+		`"allowlist":["https://example.com"],` +
 		`"disposition":"enforce"}}]`
 
 	request, err := http.NewRequestWithContext(
@@ -235,5 +239,39 @@ func TestConnectionAllowlistViolationIsLogged(t *testing.T) {
 	// its path carries is for neither.
 	if strings.Contains(logged, reportingTestPathSecret) {
 		t.Errorf("the secret in the connection's path reached the log: %s", logged)
+	}
+
+	// The query of a connection is dropped whatever the service declared: nothing here names it. The
+	// body the report arrived in is kept from the log by the service saying so, as it says here.
+	if strings.Contains(logged, reportingTestQuerySecret) {
+		t.Errorf("the secret in the connection's query reached the log: %s", logged)
+	}
+}
+
+func TestWithoutQuery(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		address  string
+		expected string
+	}{
+		{name: "nothing to drop", address: "https://other.example/collect", expected: "https://other.example/collect"},
+		{name: "a query", address: "https://other.example/collect?code=abc", expected: "https://other.example/collect"},
+		{name: "a fragment", address: "https://other.example/collect#state", expected: "https://other.example/collect"},
+		{name: "a query and a fragment", address: "https://other.example/?a=b#c?d", expected: "https://other.example/"},
+		{name: "an empty query", address: "https://other.example/collect?", expected: "https://other.example/collect"},
+		{name: "what is no address", address: "webrtc", expected: "webrtc"},
+		{name: "nothing", address: "", expected: ""},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := withoutQuery(testCase.address); got != testCase.expected {
+				t.Errorf("got %q, want %q", got, testCase.expected)
+			}
+		})
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 
 	altshiftContext "github.com/altshiftab/utils_go/pkg/context"
 	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
@@ -310,10 +311,35 @@ func integrityEndpoint() (*endpointPkg.Endpoint, error) {
 	)
 }
 
+// withoutQuery is the address with its query and its fragment left off.
+func withoutQuery(address string) string {
+	if index := strings.IndexAny(address, "?#"); index >= 0 {
+		return address[:index]
+	}
+
+	return address
+}
+
+// connectionAllowlistEndpoint collects the connections an allowlist did not allow.
+//
+// Of the connection a report names, the query is dropped before anything is logged. Which server
+// and which path is what says whether the allowlist lacks something; the query says nothing of
+// that, and is where a connection carries what is not for a log. A sign-in refused for its
+// redirects is reported with the code it was answered with there, and a page made to leak what it
+// holds -- the very thing an allowlist is there to refuse -- writes it there. No service can name
+// such addresses beforehand to have them masked, being by their nature the ones it did not expect.
 func connectionAllowlistEndpoint() (*endpointPkg.Endpoint, error) {
 	return reportsEndpoint(
 		ConnectionAllowlistPath,
 		func(reporting *schema.HttpReporting, reports []*reporting_api.Report[*connection_allowlist.ConnectionAllowlistViolationReportBody]) {
+			// Changed in place: the reports were read from this request's body and are no one else's,
+			// and what is logged of them below is written from these same reports.
+			for _, report := range reports {
+				if report != nil && report.Body != nil {
+					report.Body.Connection = withoutQuery(report.Body.Connection)
+				}
+			}
+
 			reporting.ConnectionAllowlistViolations = reports
 		},
 		"A connection allowlist violation was reported.",
