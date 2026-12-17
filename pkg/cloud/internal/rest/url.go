@@ -25,3 +25,18 @@ func Url(base *url.URL, query url.Values, segments ...string) string {
 	u.RawQuery = query.Encode()
 	return u.String()
 }
+
+// withoutQuery is urlString without its query, fragment or user information, as an error names it: the query of
+// these APIs is what was searched for, or a page token.
+func withoutQuery(urlString string) string {
+	parsed, err := url.Parse(urlString)
+	if err != nil || parsed == nil {
+		return ""
+	}
+	parsed.RawQuery = ""
+	parsed.ForceQuery = false
+	parsed.Fragment = ""
+	parsed.RawFragment = ""
+	parsed.User = nil
+	return parsed.String()
+}

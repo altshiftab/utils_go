@@ -1,6 +1,9 @@
 // Package rest provides shared request helpers for the cloud API wrapper
 // packages: context checking, JSON fetching, response nil-checking, and
 // nextPageToken pagination.
+//
+// What these APIs carry is private -- mail, files, events, secrets, prompts, and what was searched for -- so every
+// request here is fetched with fetch_config.WithPrivate, and an error names the URL without its query.
 package rest
 
 import (
@@ -14,15 +17,20 @@ import (
 	altshiftHttpUtils "github.com/altshiftab/utils_go/pkg/http/utils"
 )
 
+// private is the caller's options after fetch_config.WithPrivate, so that a caller could still say otherwise.
+func private(options []fetch_config.Option) []fetch_config.Option {
+	return append([]fetch_config.Option{fetch_config.WithPrivate(true)}, options...)
+}
+
 // GetJson performs a GET request and returns the decoded, nil-checked response.
 func GetJson[T any](ctx context.Context, urlString string, options []fetch_config.Option) (*T, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("context err: %w", err)
 	}
 
-	_, value, err := altshiftHttpUtils.FetchJson[*T](ctx, urlString, options...)
+	_, value, err := altshiftHttpUtils.FetchJson[*T](ctx, urlString, private(options)...)
 	if err != nil {
-		return nil, altshiftErrors.New(fmt.Errorf("fetch json: %w", err), urlString)
+		return nil, altshiftErrors.New(fmt.Errorf("fetch json: %w", err), withoutQuery(urlString))
 	}
 
 	if value == nil {
@@ -40,9 +48,9 @@ func GetBytes(ctx context.Context, urlString string, options []fetch_config.Opti
 		return nil, "", fmt.Errorf("context err: %w", err)
 	}
 
-	response, body, err := altshiftHttpUtils.Fetch(ctx, urlString, options...)
+	response, body, err := altshiftHttpUtils.Fetch(ctx, urlString, private(options)...)
 	if err != nil {
-		return nil, "", altshiftErrors.New(fmt.Errorf("fetch: %w", err), urlString)
+		return nil, "", altshiftErrors.New(fmt.Errorf("fetch: %w", err), withoutQuery(urlString))
 	}
 	if response == nil {
 		return nil, "", altshiftErrors.NewWithTrace(nil_error.New("response"))
@@ -65,9 +73,9 @@ func SendJson[T any, B any](
 	}
 
 	options = append(slices.Clip(options), fetch_config.WithMethod(method))
-	_, value, err := altshiftHttpUtils.FetchJsonWithBody[*T](ctx, urlString, body, options...)
+	_, value, err := altshiftHttpUtils.FetchJsonWithBody[*T](ctx, urlString, body, private(options)...)
 	if err != nil {
-		return nil, altshiftErrors.New(fmt.Errorf("fetch json with body: %w", err), urlString)
+		return nil, altshiftErrors.New(fmt.Errorf("fetch json with body: %w", err), withoutQuery(urlString))
 	}
 
 	if value == nil {
@@ -97,9 +105,9 @@ func SendBytes[T any](
 		fetch_config.WithBody(body),
 		fetch_config.WithHeaders(map[string]string{"Content-Type": contentType}),
 	)
-	_, value, err := altshiftHttpUtils.FetchJson[*T](ctx, urlString, options...)
+	_, value, err := altshiftHttpUtils.FetchJson[*T](ctx, urlString, private(options)...)
 	if err != nil {
-		return nil, altshiftErrors.New(fmt.Errorf("fetch json: %w", err), urlString)
+		return nil, altshiftErrors.New(fmt.Errorf("fetch json: %w", err), withoutQuery(urlString))
 	}
 
 	if value == nil {
@@ -116,8 +124,8 @@ func Do(ctx context.Context, method string, urlString string, options []fetch_co
 	}
 
 	options = append(slices.Clip(options), fetch_config.WithMethod(method))
-	if _, _, err := altshiftHttpUtils.Fetch(ctx, urlString, options...); err != nil {
-		return altshiftErrors.New(fmt.Errorf("fetch: %w", err), urlString)
+	if _, _, err := altshiftHttpUtils.Fetch(ctx, urlString, private(options)...); err != nil {
+		return altshiftErrors.New(fmt.Errorf("fetch: %w", err), withoutQuery(urlString))
 	}
 
 	return nil
@@ -137,8 +145,8 @@ func DoWithBody[B any](
 	}
 
 	options = append(slices.Clip(options), fetch_config.WithMethod(method))
-	if _, _, err := altshiftHttpUtils.FetchJsonWithBody[*struct{}](ctx, urlString, body, options...); err != nil {
-		return altshiftErrors.New(fmt.Errorf("fetch json with body: %w", err), urlString)
+	if _, _, err := altshiftHttpUtils.FetchJsonWithBody[*struct{}](ctx, urlString, body, private(options)...); err != nil {
+		return altshiftErrors.New(fmt.Errorf("fetch json with body: %w", err), withoutQuery(urlString))
 	}
 
 	return nil
@@ -162,9 +170,9 @@ func ListPaginated[R any, T any](
 	for {
 		urlString := makeUrlString(pageToken)
 
-		_, response, err := altshiftHttpUtils.FetchJson[*R](ctx, urlString, options...)
+		_, response, err := altshiftHttpUtils.FetchJson[*R](ctx, urlString, private(options)...)
 		if err != nil {
-			return nil, altshiftErrors.New(fmt.Errorf("fetch json: %w", err), urlString)
+			return nil, altshiftErrors.New(fmt.Errorf("fetch json: %w", err), withoutQuery(urlString))
 		}
 		if response == nil {
 			break

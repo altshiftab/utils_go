@@ -1,14 +1,20 @@
 package rest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	altshiftContext "github.com/altshiftab/utils_go/pkg/context"
 	"github.com/altshiftab/utils_go/pkg/http/types/fetch_config"
+	"github.com/altshiftab/utils_go/pkg/http/types/http_context_extractor"
+	"github.com/altshiftab/utils_go/pkg/log/http_logger"
+	"github.com/altshiftab/utils_go/pkg/log/http_logger/http_logger_config"
 )
 
 type testValue struct {
@@ -253,5 +259,112 @@ func TestListPaginated(t *testing.T) {
 		if item != expected[i] {
 			t.Errorf("expected item %d to be %q, got %q", i, expected[i], item)
 		}
+	}
+}
+
+// privateSentinel stands for what was searched for and what a refusal's body says of it.
+const privateSentinel = "SENTINEL-SEARCH-41d9"
+
+// loggedError is the error as a logger that masks nothing writes it.
+func loggedError(t *testing.T, err error) string {
+	t.Helper()
+
+	var buffer bytes.Buffer
+	logger := http_logger.New(
+		http_logger_config.WithWriter(&buffer),
+		http_logger_config.WithHttpContextExtractor(http_context_extractor.New()),
+	)
+	logger.ErrorContext(altshiftContext.WithError(context.Background(), err), "The request failed.")
+	return buffer.String()
+}
+
+// Every helper's error leaves out the query and the bodies: what these APIs carry is private.
+func TestHelpers_Private(t *testing.T) {
+	t.Parallel()
+
+	server := testServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"` + privateSentinel + `"}}`))
+	})
+	urlString := server.URL + "/search?q=" + privateSentinel
+	body := &testValue{Name: privateSentinel}
+
+	testCases := []struct {
+		name string
+		call func(ctx context.Context) error
+	}{
+		{name: "GetJson", call: func(ctx context.Context) error {
+			_, err := GetJson[testValue](ctx, urlString, own(server))
+			return err
+		}},
+		{name: "GetBytes", call: func(ctx context.Context) error {
+			_, _, err := GetBytes(ctx, urlString, own(server))
+			return err
+		}},
+		{name: "SendJson", call: func(ctx context.Context) error {
+			_, err := SendJson[testValue](ctx, http.MethodPost, urlString, body, own(server))
+			return err
+		}},
+		{name: "SendBytes", call: func(ctx context.Context) error {
+			_, err := SendBytes[testValue](ctx, http.MethodPost, urlString, []byte(privateSentinel), "text/plain", own(server))
+			return err
+		}},
+		{name: "Do", call: func(ctx context.Context) error {
+			return Do(ctx, http.MethodDelete, urlString, own(server))
+		}},
+		{name: "DoWithBody", call: func(ctx context.Context) error {
+			return DoWithBody(ctx, http.MethodPost, urlString, body, own(server))
+		}},
+		{name: "ListPaginated", call: func(ctx context.Context) error {
+			_, err := ListPaginated(
+				ctx,
+				func(string) string { return urlString },
+				func(page *testPage) ([]string, string) { return page.Items, page.NextPageToken },
+				own(server),
+			)
+			return err
+		}},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := testCase.call(context.Background())
+			if err == nil {
+				t.Fatal("no error")
+			}
+			if strings.Contains(err.Error(), privateSentinel) {
+				t.Errorf("the error's message carries the sentinel: %s", err.Error())
+			}
+			if line := loggedError(t, err); strings.Contains(line, privateSentinel) {
+				t.Errorf("the logged error carries the sentinel: %s", line)
+			}
+		})
+	}
+}
+
+func TestWithoutQuery(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "a query", raw: "https://gmail.googleapis.com/gmail/v1/users/me/threads?q=x&pageToken=y", want: "https://gmail.googleapis.com/gmail/v1/users/me/threads"},
+		{name: "a fragment and user information", raw: "https://user@example.com/a#frag", want: "https://example.com/a"},
+		{name: "an escaped path is kept as it is", raw: "https://example.com/a%2Fb?q=x", want: "https://example.com/a%2Fb"},
+		{name: "no query", raw: "https://example.com/a", want: "https://example.com/a"},
+		{name: "unparseable", raw: "https://[::1", want: ""},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			if got := withoutQuery(testCase.raw); got != testCase.want {
+				t.Errorf("withoutQuery(%q) = %q, want %q", testCase.raw, got, testCase.want)
+			}
+		})
 	}
 }
