@@ -275,3 +275,73 @@ func TestWithoutQuery(t *testing.T) {
 		})
 	}
 }
+
+// Chromium 158 names the connection and the disposition in the body and nothing else, the page
+// being named by the report the body is in. The endpoint refused that with a 422 until the body's
+// other members were asked of no report, so that nothing a browser of that version reported was
+// logged at all.
+//
+//nolint:paralleltest // Replaces the default logger, which is global.
+func TestConnectionAllowlistViolationAsChromium158SendsIt(t *testing.T) {
+	var buffer bytes.Buffer
+	logger := altshiftHttpLogger.New(
+		http_logger_config.WithLogLevel(slog.LevelDebug),
+		http_logger_config.WithWriter(&buffer),
+	)
+
+	previous := slog.Default()
+	slog.SetDefault(logger.Logger)
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	service, err := New(
+		service_config.WithEndpoints(noContentEndpoint()),
+		service_config.WithReporting(true),
+		service_config.WithConnectionAllowlist(&connection_allowlist.ConnectionAllowlist{ResponseOrigin: true}, false),
+	)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+
+	address := serveListener(t, service)
+
+	// As it was posted for a frame the page's allowlist did not name, the hosts aside.
+	body := `[{"age":1,"body":{"connection":"https://other.example/frame?f=1","disposition":"report"},` +
+		`"type":"connection-allowlist","url":"https://example.com/page","user_agent":"ua"}]`
+
+	request, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"http://"+address+ConnectionAllowlistPath,
+		strings.NewReader(body),
+	)
+	if err != nil {
+		t.Fatalf("http new request with context: %v", err)
+	}
+	request.Header.Set("Content-Type", "application/reports+json")
+
+	response, err := (&http.Client{}).Do(request)
+	if err != nil {
+		t.Fatalf("client do: %v", err)
+	}
+	if response == nil {
+		t.Fatal("nil response")
+	}
+	defer func() { _ = response.Body.Close() }()
+
+	if response.StatusCode >= http.StatusBadRequest {
+		t.Fatalf("the report was refused with %d", response.StatusCode)
+	}
+
+	logged := buffer.String()
+	for _, expected := range []string{
+		"A connection to https://other.example/frame would have been blocked by the page's connection allowlist.",
+		`"connection":"https://other.example/frame"`,
+		`"disposition":"report"`,
+		`"url":"https://example.com/page"`,
+		"log_connection_allowlist_violations",
+	} {
+		if !strings.Contains(logged, expected) {
+			t.Errorf("the log lacks %q: %s", expected, logged)
+		}
+	}
+}

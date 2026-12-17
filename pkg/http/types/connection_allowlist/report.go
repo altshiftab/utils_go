@@ -19,19 +19,24 @@ const (
 
 // ConnectionAllowlistViolationReportBody is the body of the report a browser sends for a
 // connection an allowlist did not allow.
+//
+// Chromium 158 sends the connection and the disposition alone, the document being named by the
+// report the body is in. The definition its later source carries adds the document and the allowlist
+// to the body, so both are read where they are given and required of no report.
 type ConnectionAllowlistViolationReportBody struct {
 	// The body is written by the browser, from a draft that is still changing. What it adds is not
 	// worth refusing the report over.
 	//nolint:revive // The blank field is what carries what holds for the object; it is read from the type.
 	_ struct{} `jsonschema:",additionalProperties:true"`
 
-	// Url is the URL of the document, or the worker, that attempted the connection.
-	Url string `json:"url"`
+	// Url is the URL of the document, or the worker, that attempted the connection, where the body
+	// names it; the report the body is in always does.
+	Url string `json:"url,omitzero"`
 	// Connection is the URL that was not allowed, or "webrtc".
 	Connection string `json:"connection"`
-	// Allowlist is the patterns of the allowlist that was violated, which is none for an allowlist
-	// that names nothing.
-	Allowlist []string `json:"allowlist" jsonschema:"allowlist,minitems:0"`
+	// Allowlist is the patterns of the allowlist that was violated, where the body gives them, which
+	// is none for an allowlist that names nothing.
+	Allowlist []string `json:"allowlist,omitzero" jsonschema:"allowlist,optional,minitems:0"`
 	// Disposition is "enforce" where the connection was blocked and "report" where it was not.
 	Disposition string `json:"disposition"`
 }

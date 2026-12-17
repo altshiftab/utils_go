@@ -54,8 +54,9 @@ func TestConnectionAllowlistViolationReportBodyMessage(t *testing.T) {
 	}
 }
 
-// The body is written by the browser, so the schema has to take what Chromium sends: the four
-// members its BuildJSONValue writes, an empty allowlist among them.
+// The body is written by the browser, so the schema has to take what Chromium sends: the two
+// members Chromium 158 was seen to send, and the four its later source writes, an empty allowlist
+// among them.
 func TestConnectionAllowlistViolationReportSchema(t *testing.T) {
 	t.Parallel()
 
@@ -71,7 +72,16 @@ func TestConnectionAllowlistViolationReportSchema(t *testing.T) {
 		name        string
 		payload     string
 		expectValid bool
+		// bare is a body that names neither the document nor the allowlist.
+		bare bool
 	}{
+		{
+			// As Chromium 158 posted it for a frame the page's allowlist did not name, the hosts aside.
+			name:        "what chromium 158 sends",
+			payload:     `[{"age":1,"body":{"connection":"https://other.example/frame?f=1","disposition":"report"},"type":"connection-allowlist","url":"https://www.example/","user_agent":"ua"}]`,
+			expectValid: true,
+			bare:        true,
+		},
 		{
 			name:        "a blocked connection",
 			payload:     `[{"age":3,"type":"connection-allowlist","url":"https://www.example/","user_agent":"ua","body":{"url":"https://www.example/","connection":"https://other.example/collect","allowlist":["https://www.example","https://cdn.example"],"disposition":"enforce"}}]`,
@@ -122,8 +132,16 @@ func TestConnectionAllowlistViolationReportSchema(t *testing.T) {
 			if len(reports) != 1 || reports[0] == nil || reports[0].Body == nil {
 				t.Fatalf("reports = %+v, want one with a body", reports)
 			}
-			if body := reports[0].Body; body.Url != "https://www.example/" || body.Connection == "" || body.Disposition == "" {
+			body := reports[0].Body
+			if body.Connection == "" || body.Disposition == "" {
 				t.Errorf("body = %+v, want its members read", body)
+			}
+			if expectedUrl := map[bool]string{false: "https://www.example/", true: ""}[testCase.bare]; body.Url != expectedUrl {
+				t.Errorf("body names the document %q, want %q", body.Url, expectedUrl)
+			}
+			// The document is named by the report whatever its body says.
+			if reports[0].URL != "https://www.example/" {
+				t.Errorf("the report names the document %q", reports[0].URL)
 			}
 		})
 	}
