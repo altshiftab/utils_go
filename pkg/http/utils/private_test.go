@@ -3,6 +3,7 @@ package utils_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,9 @@ import (
 	"time"
 
 	altshiftContext "github.com/altshiftab/utils_go/pkg/context"
+	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
+	altshiftHttpContext "github.com/altshiftab/utils_go/pkg/http/context"
+	altshiftHttpTypes "github.com/altshiftab/utils_go/pkg/http/types"
 	"github.com/altshiftab/utils_go/pkg/http/types/fetch_config"
 	"github.com/altshiftab/utils_go/pkg/http/types/http_context_extractor"
 	altshiftHttpUtils "github.com/altshiftab/utils_go/pkg/http/utils"
@@ -32,6 +36,24 @@ func logged(t *testing.T, err error) string {
 	)
 	logger.ErrorContext(altshiftContext.WithError(context.Background(), err), "The fetch failed.")
 	return buffer.String()
+}
+
+// refusalBody is the body of the refusal an error carries in its HTTP context, as a client reads it to tell one
+// refusal from another.
+func refusalBody(err error) string {
+	contextError, ok := errors.AsType[altshiftErrors.ContextErrorI](err)
+	if !ok || contextError == nil {
+		return ""
+	}
+	errorContext := contextError.GetContext()
+	if errorContext == nil || *errorContext == nil {
+		return ""
+	}
+	httpContext, ok := (*errorContext).Value(altshiftHttpContext.HttpContextContextKey).(*altshiftHttpTypes.HttpContext)
+	if !ok || httpContext == nil {
+		return ""
+	}
+	return string(httpContext.ResponseBody)
 }
 
 func TestFetch_Private(t *testing.T) {
@@ -65,6 +87,8 @@ func TestFetch_Private(t *testing.T) {
 	testCases := []struct {
 		name  string
 		fetch func(ctx context.Context, private bool) error
+		// refusal says the server refused, whose body the caller can still read from the error.
+		refusal bool
 	}{
 		{
 			name: "a value of the wrong type, which the decoder quotes",
@@ -104,6 +128,7 @@ func TestFetch_Private(t *testing.T) {
 				_, _, err := altshiftHttpUtils.Fetch(ctx, server.URL+"/search?q="+sentinel, fetch_config.WithPrivate(private))
 				return err
 			},
+			refusal: true,
 		},
 		{
 			name: "a request body that cannot be encoded",
@@ -141,6 +166,10 @@ func TestFetch_Private(t *testing.T) {
 			}
 			if line := logged(t, privateErr); strings.Contains(line, sentinel) {
 				t.Errorf("the logged error carries the sentinel: %s", line)
+			}
+			// A refusal's body is the API's account of it, kept for the caller; any other body is the content.
+			if body := refusalBody(privateErr); strings.Contains(body, sentinel) != testCase.refusal {
+				t.Errorf("the body readable from the error is %q", body)
 			}
 		})
 	}

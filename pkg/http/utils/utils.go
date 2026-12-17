@@ -166,7 +166,9 @@ func fetch(ctx context.Context, request *http.Request, fetchConfig *fetch_config
 		if !fetchConfig.Private {
 			return ctxWithHttpContext
 		}
-		return altshiftHttpContext.WithHttpContextValue(context.Background(), privateHttpContext(httpContext))
+		return altshiftHttpContext.WithBodiesOmitted(
+			altshiftHttpContext.WithHttpContextValue(context.Background(), privateHttpContext(httpContext)),
+		)
 	}
 
 	trace := &httptrace.ClientTrace{
@@ -262,8 +264,12 @@ func fetch(ctx context.Context, request *http.Request, fetchConfig *fetch_config
 	return response, responseBodyData, nil
 }
 
-// privateHttpContext is what an error from a private exchange carries of it: the request and the response without
-// their bodies, and the URL without its query. The request is a copy, so the one in flight is not changed.
+// privateHttpContext is what an error from a private exchange carries of it: the request without its body, the URL
+// without its query, and the response without its body unless it is a refusal. A refusal's body is the API's account
+// of it, which a caller reads to tell one refusal from another, a scope not granted from a permission denied; the
+// context it goes in is marked for logging without bodies, so it is the caller's alone. A success's body, which a
+// failure to decode it would otherwise carry, is the content itself. The request is a copy, so the one in flight is
+// not changed.
 func privateHttpContext(httpContext *altshiftHttpTypes.HttpContext) *altshiftHttpTypes.HttpContext {
 	if httpContext == nil {
 		return nil
@@ -301,6 +307,10 @@ func privateHttpContext(httpContext *altshiftHttpTypes.HttpContext) *altshiftHtt
 			Request:       private.Request,
 		}
 		private.Response = privateResponse
+		if !strings.HasPrefix(strconv.Itoa(response.StatusCode), "2") {
+			private.ResponseBody = httpContext.ResponseBody
+			private.ResponseBodySize = httpContext.ResponseBodySize
+		}
 	}
 
 	return private

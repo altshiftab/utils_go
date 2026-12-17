@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,9 @@ import (
 	"testing"
 
 	altshiftContext "github.com/altshiftab/utils_go/pkg/context"
+	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
+	altshiftHttpContext "github.com/altshiftab/utils_go/pkg/http/context"
+	altshiftHttpTypes "github.com/altshiftab/utils_go/pkg/http/types"
 	"github.com/altshiftab/utils_go/pkg/http/types/fetch_config"
 	"github.com/altshiftab/utils_go/pkg/http/types/http_context_extractor"
 	"github.com/altshiftab/utils_go/pkg/log/http_logger"
@@ -278,7 +282,26 @@ func loggedError(t *testing.T, err error) string {
 	return buffer.String()
 }
 
-// Every helper's error leaves out the query and the bodies: what these APIs carry is private.
+// refusalBody is the body of the refusal an error carries in its HTTP context, as a client reads it to tell one
+// refusal from another.
+func refusalBody(err error) string {
+	contextError, ok := errors.AsType[altshiftErrors.ContextErrorI](err)
+	if !ok || contextError == nil {
+		return ""
+	}
+	errorContext := contextError.GetContext()
+	if errorContext == nil || *errorContext == nil {
+		return ""
+	}
+	httpContext, ok := (*errorContext).Value(altshiftHttpContext.HttpContextContextKey).(*altshiftHttpTypes.HttpContext)
+	if !ok || httpContext == nil {
+		return ""
+	}
+	return string(httpContext.ResponseBody)
+}
+
+// Every helper's error leaves out the query and the bodies: what these APIs carry is private. A refusal's body stays
+// readable from the error, which is how a client tells one refusal from another, but is not logged.
 func TestHelpers_Private(t *testing.T) {
 	t.Parallel()
 
@@ -340,6 +363,9 @@ func TestHelpers_Private(t *testing.T) {
 			}
 			if line := loggedError(t, err); strings.Contains(line, privateSentinel) {
 				t.Errorf("the logged error carries the sentinel: %s", line)
+			}
+			if body := refusalBody(err); !strings.Contains(body, privateSentinel) {
+				t.Errorf("the refusal's body cannot be read from the error: %q", body)
 			}
 		})
 	}

@@ -24,8 +24,10 @@ type Config struct {
 	// MaxResponseBodySize bounds the bytes read from a response body; zero reads it whole, and it has no effect when the body is left unread.
 	MaxResponseBodySize int64
 	// Private marks an exchange whose content is not to be written anywhere it need not be: mail, files, secrets,
-	// what was searched for. An error from it carries no body, no value the JSON decoder quotes, and only its URL's
-	// scheme, host and path: in its message the scheme and host alone, in the HTTP context attached to it no query.
+	// what was searched for. An error from it carries no value the JSON decoder quotes, and only its URL's scheme,
+	// host and path: in its message the scheme and host alone, in the HTTP context attached to it no query. That
+	// context has no body but a refusal's, the API's account of why, which the caller may read and which is marked
+	// to be logged without bodies.
 	Private     bool
 	RetryConfig *retry_config.Config
 	HttpClient  *http.Client
