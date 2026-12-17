@@ -3,7 +3,6 @@ package gmail
 import (
 	"context"
 	"net/http"
-	"net/url"
 
 	"github.com/altshiftab/utils_go/pkg/cloud/internal/rest"
 	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
@@ -72,19 +71,11 @@ func (c *Client) GetThread(
 		return nil, altshiftErrors.NewWithTrace(empty_error.New("thread id"))
 	}
 
+	// The fields, if any, are the thread's: "id,messages(id,sizeEstimate)".
 	getMessageConfig := get_message_config.New(options...)
-
-	query := url.Values{}
-	if getMessageConfig.Format != "" {
-		query.Set("format", string(getMessageConfig.Format))
-	}
-	for _, header := range getMessageConfig.MetadataHeaders {
-		query.Add("metadataHeaders", header)
-	}
-
 	return rest.GetJson[thread.Thread](
 		ctx,
-		c.threadsUrl(userId, threadId, "", query),
+		c.threadsUrl(userId, threadId, "", readQuery(getMessageConfig)),
 		c.fetchOptions(getMessageConfig.FetchOptions),
 	)
 }

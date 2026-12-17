@@ -17,7 +17,8 @@ type Config struct {
 	Format          Format
 	MetadataHeaders []string
 	// Fields is a partial response: the message's fields to return, in Google's fields syntax, such as
-	// "id,payload(partId,filename,body(size,attachmentId))". Empty returns the whole of the format.
+	// "id,payload(partId,filename,body(size,attachmentId))", or a thread's, "id,messages(id,sizeEstimate)". Empty
+	// returns the whole of the format.
 	Fields       string
 	FetchOptions []fetch_config.Option
 }

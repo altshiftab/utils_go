@@ -117,6 +117,23 @@ func TestRequests(t *testing.T) {
 			want:     `{"id":"t1","messages":[{"id":"m1"},{"id":"m2"}]}`,
 		},
 		{
+			name: "get thread, some fields only",
+			call: func(client *Client) (any, error) {
+				return client.GetThread(
+					context.Background(),
+					"me",
+					"t1",
+					get_message_config.WithFormat(get_message_config.FormatFull),
+					get_message_config.WithFields("id,messages(id,sizeEstimate)"),
+				)
+			},
+			method:   http.MethodGet,
+			path:     "/gmail/v1/users/me/threads/t1",
+			query:    url.Values{"format": {"full"}, "fields": {"id,messages(id,sizeEstimate)"}},
+			response: `{"id":"t1","messages":[{"id":"m1","sizeEstimate":10}]}`,
+			want:     `{"id":"t1","messages":[{"id":"m1","sizeEstimate":10}]}`,
+		},
+		{
 			name: "trash thread",
 			call: func(client *Client) (any, error) {
 				return client.TrashThread(context.Background(), "me", "t1")

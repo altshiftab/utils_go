@@ -322,23 +322,27 @@ func (c *Client) GetMessage(ctx context.Context, userId string, messageId string
 	}
 
 	getMessageConfig := get_message_config.New(options...)
-
-	query := url.Values{}
-	if getMessageConfig.Format != "" {
-		query.Set("format", string(getMessageConfig.Format))
-	}
-	for _, header := range getMessageConfig.MetadataHeaders {
-		query.Add("metadataHeaders", header)
-	}
-	if getMessageConfig.Fields != "" {
-		query.Set("fields", getMessageConfig.Fields)
-	}
-
 	return rest.GetJson[message.Message](
 		ctx,
-		c.messagesUrl(userId, messageId, "", query),
+		c.messagesUrl(userId, messageId, "", readQuery(getMessageConfig)),
 		c.fetchOptions(getMessageConfig.FetchOptions),
 	)
+}
+
+// readQuery is the query a read of a message or a thread is made with: its format, its metadata headers, and the
+// fields asked for.
+func readQuery(config *get_message_config.Config) url.Values {
+	query := url.Values{}
+	if config.Format != "" {
+		query.Set("format", string(config.Format))
+	}
+	for _, header := range config.MetadataHeaders {
+		query.Add("metadataHeaders", header)
+	}
+	if config.Fields != "" {
+		query.Set("fields", config.Fields)
+	}
+	return query
 }
 
 // Trash moves the given message to the user's trash. Requires the gmail.modify scope (or wider).
