@@ -33,6 +33,21 @@ func TestSentinelErrorMessages(t *testing.T) {
 		{name: "ErrUnexpectedContentEncoding", err: ErrUnexpectedContentEncoding, want: "unexpected content encoding"},
 		{name: "ErrUnsupportedFileExtension", err: ErrUnsupportedFileExtension, want: "unsupported file extension"},
 		{name: "ErrMisdirectedRequest", err: ErrMisdirectedRequest, want: "misdirected request"},
+		{
+			name: "ErrEndpointWithoutAuthentication",
+			err:  ErrEndpointWithoutAuthentication,
+			want: "unusable mux specification: non-public endpoint without authentication parser",
+		},
+		{
+			name: "ErrPublicEndpointWithAuthentication",
+			err:  ErrPublicEndpointWithAuthentication,
+			want: "unusable mux specification: public endpoint with an authentication parser",
+		},
+		{
+			name: "ErrEndpointReplaced",
+			err:  ErrEndpointReplaced,
+			want: "unusable mux specification: endpoint replaced by another of its path and method",
+		},
 	}
 
 	for _, testCase := range testCases {
@@ -60,6 +75,21 @@ func TestWrappedSentinelIdentity(t *testing.T) {
 		{
 			name:   "multiple response error errors wraps unusable mux specification",
 			err:    ErrMultipleResponseErrorErrors,
+			target: ErrUnusableMuxSpecification,
+		},
+		{
+			name:   "endpoint without authentication wraps unusable mux specification",
+			err:    ErrEndpointWithoutAuthentication,
+			target: ErrUnusableMuxSpecification,
+		},
+		{
+			name:   "public endpoint with authentication wraps unusable mux specification",
+			err:    ErrPublicEndpointWithAuthentication,
+			target: ErrUnusableMuxSpecification,
+		},
+		{
+			name:   "endpoint replaced wraps unusable mux specification",
+			err:    ErrEndpointReplaced,
 			target: ErrUnusableMuxSpecification,
 		},
 		{

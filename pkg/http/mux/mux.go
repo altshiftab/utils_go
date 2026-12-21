@@ -3,6 +3,7 @@ package mux
 import (
 	"context"
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -16,6 +17,7 @@ import (
 
 	altshiftContext "github.com/altshiftab/utils_go/pkg/context"
 	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
+	"github.com/altshiftab/utils_go/pkg/errors/types/empty_error"
 	"github.com/altshiftab/utils_go/pkg/errors/types/nil_error"
 	altshiftHttpContext "github.com/altshiftab/utils_go/pkg/http/context"
 	muxContext "github.com/altshiftab/utils_go/pkg/http/mux/context"
@@ -362,6 +364,17 @@ func (bm *baseMux) ServeHttpWithCallback(
 type Mux struct {
 	baseMux
 	EndpointMap map[string]map[string]*endpointPkg.Endpoint
+
+	// What Add was given that the map cannot show afterwards, kept for Validate: how many endpoints
+	// were nil, and which paths and methods had an endpoint replaced by another.
+	nilEndpoints int
+	replaced     map[endpointKey]struct{}
+}
+
+// endpointKey is what the mux tells endpoints apart by: the path, and the method in capitals.
+type endpointKey struct {
+	path   string
+	method string
 }
 
 func muxHandleRequest(
@@ -961,6 +974,137 @@ func (mux *Mux) ServeHTTP(originalResponseWriter http.ResponseWriter, request *h
 	)
 }
 
+// endpointProblem is one thing wrong with an endpoint taken by itself: the error Validate returns for
+// it, and the sentence Add warns with.
+type endpointProblem struct {
+	err     error
+	message string
+}
+
+// endpointProblems is what is wrong with endpoint as it is now. Add warns with it and Validate
+// returns it, so the two cannot come to disagree about what an endpoint may look like.
+func endpointProblems(endpoint *endpointPkg.Endpoint) []*endpointProblem {
+	if endpoint == nil {
+		return nil
+	}
+
+	var problems []*endpointProblem
+
+	if endpoint.Method == "" {
+		problems = append(
+			problems,
+			&endpointProblem{
+				err:     fmt.Errorf("%w (path %q)", empty_error.New("endpoint method"), endpoint.Path),
+				message: "Endpoint with empty method.",
+			},
+		)
+	}
+
+	if endpoint.Path == "" {
+		problems = append(
+			problems,
+			&endpointProblem{
+				err:     fmt.Errorf("%w (method %q)", empty_error.New("endpoint path"), endpoint.Method),
+				message: "Endpoint with empty path.",
+			},
+		)
+	}
+
+	// Public and AuthenticationParser both say whether a session is needed,
+	// and only the parser enforces it. They are told apart because they go
+	// wrong in opposite ways.
+
+	// Declared as needing a session, with nothing to require one: served to
+	// anyone who asks.
+	if !endpoint.Public && utils.IsNil(endpoint.AuthenticationParser) {
+		problems = append(
+			problems,
+			&endpointProblem{
+				err: fmt.Errorf("%w: %s %s", muxErrors.ErrEndpointWithoutAuthentication, endpoint.Method, endpoint.Path),
+				message: fmt.Sprintf(
+					"Non-public endpoint without authentication parser: %s %s.",
+					endpoint.Method,
+					endpoint.Path,
+				),
+			},
+		)
+	}
+
+	// Requiring a session while declaring that it does not. The body is
+	// safe -- the parser refuses it -- but everything that reads Public
+	// rather than the parser is now wrong about it: the Cache-Control it
+	// was generated with offers it to shared caches, and a generated client
+	// will not send credentials. Nothing fails when it is served, which is
+	// why it is worth saying out loud.
+	if endpoint.Public && !utils.IsNil(endpoint.AuthenticationParser) {
+		problems = append(
+			problems,
+			&endpointProblem{
+				err: fmt.Errorf("%w: %s %s", muxErrors.ErrPublicEndpointWithAuthentication, endpoint.Method, endpoint.Path),
+				message: fmt.Sprintf(
+					"Public endpoint with an authentication parser: %s %s.",
+					endpoint.Method,
+					endpoint.Path,
+				),
+			},
+		)
+	}
+
+	return problems
+}
+
+// Validate reports everything wrong with the endpoints the mux holds, joined into one error, or nil.
+// Call it once, after the last Add and before the server starts, and refuse to start on an error.
+//
+// It is not Add that returns this, because Add cannot know it. An endpoint is a pointer, and what it
+// points at may be changed after it was added -- its parser set later, or taken away -- so only the
+// endpoints as they are when the service is about to serve them say what will be served.
+//
+// It refuses what Add warns about: an endpoint with no method or no path, one that is not public and
+// has no authentication parser, which is served to anyone who asks, and one that is public and has
+// one. It also refuses what Add passes over in silence: a nil endpoint, and an endpoint that replaced
+// another of its path and method. To replace one on purpose, Delete it first.
+func (mux *Mux) Validate() error {
+	if mux == nil {
+		return altshiftErrors.NewWithTrace(nil_error.New("mux"))
+	}
+
+	var errs []error
+
+	if mux.nilEndpoints != 0 {
+		errs = append(errs, fmt.Errorf("%w (given to Add %d times)", nil_error.New("endpoint"), mux.nilEndpoints))
+	}
+
+	for _, key := range slices.SortedFunc(maps.Keys(mux.replaced), compareEndpointKeys) {
+		errs = append(errs, fmt.Errorf("%w: %s %s", muxErrors.ErrEndpointReplaced, key.method, key.path))
+	}
+
+	for _, path := range slices.Sorted(maps.Keys(mux.EndpointMap)) {
+		methodToEndpoint := mux.EndpointMap[path]
+		for _, method := range slices.Sorted(maps.Keys(methodToEndpoint)) {
+			endpoint := methodToEndpoint[method]
+			// Only a map written to directly holds one: Add keeps them out.
+			if endpoint == nil {
+				errs = append(errs, fmt.Errorf("%w (%s %s)", nil_error.New("endpoint"), method, path))
+				continue
+			}
+
+			for _, problem := range endpointProblems(endpoint) {
+				errs = append(errs, problem.err)
+			}
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+func compareEndpointKeys(a endpointKey, b endpointKey) int {
+	if byPath := strings.Compare(a.path, b.path); byPath != 0 {
+		return byPath
+	}
+	return strings.Compare(a.method, b.method)
+}
+
 func (mux *Mux) Add(endpoints ...*endpointPkg.Endpoint) {
 	if len(endpoints) == 0 {
 		return
@@ -973,47 +1117,14 @@ func (mux *Mux) Add(endpoints ...*endpointPkg.Endpoint) {
 
 	for _, endpoint := range endpoints {
 		if endpoint == nil {
+			mux.nilEndpoints++
 			continue
 		}
 
-		if endpoint.Method == "" {
-			slog.Warn("Endpoint with empty method.")
-		}
-
-		if endpoint.Path == "" {
-			slog.Warn("Endpoint with empty path.")
-		}
-
-		// Public and AuthenticationParser both say whether a session is needed,
-		// and only the parser enforces it. They are warned about separately
-		// because they go wrong in opposite ways.
-
-		// Declared as needing a session, with nothing to require one: served to
-		// anyone who asks.
-		if !endpoint.Public && utils.IsNil(endpoint.AuthenticationParser) {
-			slog.Warn(
-				fmt.Sprintf(
-					"Non-public endpoint without authentication parser: %s %s.",
-					endpoint.Method,
-					endpoint.Path,
-				),
-			)
-		}
-
-		// Requiring a session while declaring that it does not. The body is
-		// safe -- the parser refuses it -- but everything that reads Public
-		// rather than the parser is now wrong about it: the Cache-Control it
-		// was generated with offers it to shared caches, and a generated client
-		// will not send credentials. Nothing here fails, which is why it is
-		// worth saying out loud.
-		if endpoint.Public && !utils.IsNil(endpoint.AuthenticationParser) {
-			slog.Warn(
-				fmt.Sprintf(
-					"Public endpoint with an authentication parser: %s %s.",
-					endpoint.Method,
-					endpoint.Path,
-				),
-			)
+		// Said here as well as returned by Validate: a service that does not call Validate still
+		// hears of it, as it did before there was one.
+		for _, problem := range endpointProblems(endpoint) {
+			slog.Warn(problem.message)
 		}
 
 		methodToEndpoint, ok := endpointMap[endpoint.Path]
@@ -1022,7 +1133,18 @@ func (mux *Mux) Add(endpoints ...*endpointPkg.Endpoint) {
 			endpointMap[endpoint.Path] = methodToEndpoint
 		}
 
-		methodToEndpoint[strings.ToUpper(endpoint.Method)] = endpoint
+		// The later endpoint is the one served, as it always was. That one was replaced is kept for
+		// Validate, the map holding nothing of it: a guarded endpoint replaced by an unguarded one
+		// of the same path and method looks, afterwards, like the unguarded one alone.
+		method := strings.ToUpper(endpoint.Method)
+		if existing, ok := methodToEndpoint[method]; ok && existing != endpoint {
+			if mux.replaced == nil {
+				mux.replaced = make(map[endpointKey]struct{})
+			}
+			mux.replaced[endpointKey{path: endpoint.Path, method: method}] = struct{}{}
+		}
+
+		methodToEndpoint[method] = endpoint
 	}
 
 	mux.EndpointMap = endpointMap
@@ -1045,6 +1167,8 @@ func (mux *Mux) Delete(endpoints ...*endpointPkg.Endpoint) {
 		}
 
 		delete(methodToEndpoint, strings.ToUpper(endpoint.Method))
+		// Taking an endpoint away first is how one is replaced on purpose.
+		delete(mux.replaced, endpointKey{path: endpoint.Path, method: strings.ToUpper(endpoint.Method)})
 
 		if len(methodToEndpoint) == 0 {
 			delete(endpointSpecificationMap, endpoint.Path)

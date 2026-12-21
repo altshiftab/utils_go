@@ -19,3 +19,15 @@ var (
 	ErrUnsupportedFileExtension    = errors.New("unsupported file extension")
 	ErrMisdirectedRequest          = errors.New("misdirected request")
 )
+
+// What Mux.Validate refuses an endpoint for, each of them an unusable mux specification.
+var (
+	// ErrEndpointWithoutAuthentication is an endpoint that is not public and has no authentication
+	// parser: declared as needing a credential, with nothing to require one.
+	ErrEndpointWithoutAuthentication = fmt.Errorf("%w: non-public endpoint without authentication parser", ErrUnusableMuxSpecification)
+	// ErrPublicEndpointWithAuthentication is an endpoint that is public and has an authentication
+	// parser: what reads Public, a shared cache among them, is told the wrong thing about it.
+	ErrPublicEndpointWithAuthentication = fmt.Errorf("%w: public endpoint with an authentication parser", ErrUnusableMuxSpecification)
+	// ErrEndpointReplaced is an endpoint added where another of the same path and method already was.
+	ErrEndpointReplaced = fmt.Errorf("%w: endpoint replaced by another of its path and method", ErrUnusableMuxSpecification)
+)
