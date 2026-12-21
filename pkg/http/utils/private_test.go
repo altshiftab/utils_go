@@ -177,7 +177,7 @@ func TestFetch_Private(t *testing.T) {
 }
 
 // A private exchange is written to the debug log as it is to an error: what was asked and answered,
-// without the bodies or the query.
+// without the bodies or the query, and one that failed without the URL its error names.
 //
 //nolint:paralleltest // Replaces the default logger, which is global.
 func TestFetch_PrivateDebugLog(t *testing.T) {
@@ -187,15 +187,25 @@ func TestFetch_PrivateDebugLog(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closedUrl := closed.URL
+	closed.Close()
+
 	previous := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
 	testCases := []struct {
 		name    string
+		url     string
 		private bool
+		// wantLogged is what the line has to say, whatever it leaves out.
+		wantLogged []string
+		wantErr    bool
 	}{
-		{name: "public", private: false},
-		{name: "private", private: true},
+		{name: "public", url: server.URL, wantLogged: []string{`"status_code":200`, `"/search"`}},
+		{name: "private", url: server.URL, private: true, wantLogged: []string{`"status_code":200`, `"/search"`}},
+		{name: "public, failed", url: closedUrl, wantLogged: []string{"connection refused"}, wantErr: true},
+		{name: "private, failed", url: closedUrl, private: true, wantLogged: []string{"connection refused"}, wantErr: true},
 	}
 	for _, testCase := range testCases {
 		var buffer bytes.Buffer
@@ -207,21 +217,26 @@ func TestFetch_PrivateDebugLog(t *testing.T) {
 
 		_, _, err := altshiftHttpUtils.Fetch(
 			context.Background(),
-			server.URL+"/search?q="+sentinel,
+			testCase.url+"/search?q="+sentinel,
 			fetch_config.WithMethod(http.MethodPost),
 			fetch_config.WithBody([]byte(`{"question":"`+sentinel+`"}`)),
 			fetch_config.WithPrivate(testCase.private),
 		)
-		if err != nil {
+		if (err != nil) != testCase.wantErr {
 			t.Fatalf("%s: fetch: %v", testCase.name, err)
 		}
 
 		line := buffer.String()
-		if !strings.Contains(line, altshiftHttpUtils.FetchPerformedMessage) || !strings.Contains(line, `"status_code":200`) || !strings.Contains(line, `"/search"`) {
+		if !strings.Contains(line, altshiftHttpUtils.FetchPerformedMessage) {
 			t.Errorf("%s: the fetch is not logged as performed: %s", testCase.name, line)
 		}
-		// Public, the sentinel is written in both bodies and the query, so the private case can see
-		// it at all.
+		for _, want := range testCase.wantLogged {
+			if !strings.Contains(line, want) {
+				t.Errorf("%s: %q is not logged: %s", testCase.name, want, line)
+			}
+		}
+		// Public, the sentinel is written in the bodies or the URL, so the private case can see it at
+		// all.
 		if written := strings.Contains(line, sentinel); written == testCase.private {
 			t.Errorf("%s: the sentinel is written: %t: %s", testCase.name, written, line)
 		}

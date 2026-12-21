@@ -152,7 +152,12 @@ func fetch(ctx context.Context, request *http.Request, fetchConfig *fetch_config
 			}
 
 			if err != nil {
-				debugCtx = altshiftContext.WithError(debugCtx, err)
+				// The error too: the client's names the URL whole, query and all.
+				loggedErr := err
+				if fetchConfig.Private {
+					loggedErr = privateUrlError(loggedErr)
+				}
+				debugCtx = altshiftContext.WithError(debugCtx, loggedErr)
 			}
 
 			slog.DebugContext(
