@@ -181,9 +181,20 @@ func TestFetch_Private(t *testing.T) {
 //
 //nolint:paralleltest // Replaces the default logger, which is global.
 func TestFetch_PrivateDebugLog(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	// Each part of the exchange carries a sentinel of its own, so that a part that stops being
+	// written is seen to.
+	const (
+		querySentinel    = sentinel + "-query"
+		requestSentinel  = sentinel + "-request"
+		responseSentinel = sentinel + "-response"
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
-		_, _ = writer.Write([]byte(`{"answer":"` + sentinel + `"}`))
+		if strings.HasPrefix(request.URL.Path, "/refused") {
+			writer.WriteHeader(http.StatusForbidden)
+		}
+		_, _ = writer.Write([]byte(`{"answer":"` + responseSentinel + `"}`))
 	}))
 	t.Cleanup(server.Close)
 
@@ -198,47 +209,74 @@ func TestFetch_PrivateDebugLog(t *testing.T) {
 		name    string
 		url     string
 		private bool
-		// wantLogged is what the line has to say, whatever it leaves out.
-		wantLogged []string
-		wantErr    bool
+		// wantLogged is what the line has to say, whatever it leaves out; wantWritten the sentinels
+		// a public exchange's line carries, so that the private case is seen to leave them out.
+		wantLogged  []string
+		wantWritten []string
+		wantErr     bool
 	}{
-		{name: "public", url: server.URL, wantLogged: []string{`"status_code":200`, `"/search"`}},
-		{name: "private", url: server.URL, private: true, wantLogged: []string{`"status_code":200`, `"/search"`}},
-		{name: "public, failed", url: closedUrl, wantLogged: []string{"connection refused"}, wantErr: true},
-		{name: "private, failed", url: closedUrl, private: true, wantLogged: []string{"connection refused"}, wantErr: true},
+		{
+			name:        "public",
+			url:         server.URL + "/search",
+			wantLogged:  []string{`"status_code":200`, `"/search"`},
+			wantWritten: []string{querySentinel, requestSentinel, responseSentinel},
+		},
+		{name: "private", url: server.URL + "/search", private: true, wantLogged: []string{`"status_code":200`, `"/search"`}},
+		{
+			name:        "public, refused",
+			url:         server.URL + "/refused",
+			wantLogged:  []string{`"status_code":403`, `"/refused"`},
+			wantWritten: []string{querySentinel, requestSentinel, responseSentinel},
+			wantErr:     true,
+		},
+		{name: "private, refused", url: server.URL + "/refused", private: true, wantLogged: []string{`"status_code":403`, `"/refused"`}, wantErr: true},
+		{
+			name:        "public, failed",
+			url:         closedUrl + "/search",
+			wantLogged:  []string{"connection refused"},
+			wantWritten: []string{querySentinel},
+			wantErr:     true,
+		},
+		{name: "private, failed", url: closedUrl + "/search", private: true, wantLogged: []string{"connection refused"}, wantErr: true},
 	}
+	// Not parallel: each case replaces the default logger.
 	for _, testCase := range testCases {
-		var buffer bytes.Buffer
-		slog.SetDefault(http_logger.New(
-			http_logger_config.WithWriter(&buffer),
-			http_logger_config.WithLogLevel(slog.LevelDebug),
-			http_logger_config.WithHttpContextExtractor(http_context_extractor.New()),
-		).Logger)
+		t.Run(testCase.name, func(t *testing.T) {
+			var buffer bytes.Buffer
+			slog.SetDefault(http_logger.New(
+				http_logger_config.WithWriter(&buffer),
+				http_logger_config.WithLogLevel(slog.LevelDebug),
+				http_logger_config.WithHttpContextExtractor(http_context_extractor.New()),
+			).Logger)
 
-		_, _, err := altshiftHttpUtils.Fetch(
-			context.Background(),
-			testCase.url+"/search?q="+sentinel,
-			fetch_config.WithMethod(http.MethodPost),
-			fetch_config.WithBody([]byte(`{"question":"`+sentinel+`"}`)),
-			fetch_config.WithPrivate(testCase.private),
-		)
-		if (err != nil) != testCase.wantErr {
-			t.Fatalf("%s: fetch: %v", testCase.name, err)
-		}
-
-		line := buffer.String()
-		if !strings.Contains(line, altshiftHttpUtils.FetchPerformedMessage) {
-			t.Errorf("%s: the fetch is not logged as performed: %s", testCase.name, line)
-		}
-		for _, want := range testCase.wantLogged {
-			if !strings.Contains(line, want) {
-				t.Errorf("%s: %q is not logged: %s", testCase.name, want, line)
+			_, _, err := altshiftHttpUtils.Fetch(
+				context.Background(),
+				testCase.url+"?q="+querySentinel,
+				fetch_config.WithMethod(http.MethodPost),
+				fetch_config.WithBody([]byte(`{"question":"`+requestSentinel+`"}`)),
+				fetch_config.WithPrivate(testCase.private),
+			)
+			if (err != nil) != testCase.wantErr {
+				t.Fatalf("%s: fetch: %v", testCase.name, err)
 			}
-		}
-		// Public, the sentinel is written in the bodies or the URL, so the private case can see it at
-		// all.
-		if written := strings.Contains(line, sentinel); written == testCase.private {
-			t.Errorf("%s: the sentinel is written: %t: %s", testCase.name, written, line)
-		}
+
+			line := buffer.String()
+			if !strings.Contains(line, altshiftHttpUtils.FetchPerformedMessage) {
+				t.Errorf("%s: the fetch is not logged as performed: %s", testCase.name, line)
+			}
+			for _, want := range testCase.wantLogged {
+				if !strings.Contains(line, want) {
+					t.Errorf("%s: %q is not logged: %s", testCase.name, want, line)
+				}
+			}
+			for _, want := range testCase.wantWritten {
+				if !strings.Contains(line, want) {
+					t.Errorf("%s: %q is not written, so the private case proves nothing of it: %s", testCase.name, want, line)
+				}
+			}
+			if testCase.private && strings.Contains(line, sentinel) {
+				t.Errorf("%s: the line carries a sentinel: %s", testCase.name, line)
+			}
+		})
 	}
 }
