@@ -5,11 +5,14 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+
+	"github.com/altshiftab/utils_go/pkg/type_export/types/enum"
 )
 
 // fieldTag carries the struct tag options shared with the jsonschema library's tag grammar:
 // "name[,optional][,minlength:N][,maxlength:N][,minimum:N][,maximum:N][,minitems:N][,maxitems:N]
-// [,format:X]", with "-" skipping the field.
+// [,format:X][,enum:V]...", with "-" skipping the field. Each enum option adds a value a text field,
+// or each item of a text array, may hold; the values keep their case, which the rest do not.
 type fieldTag struct {
 	Name      string
 	Skip      bool
@@ -21,6 +24,7 @@ type fieldTag struct {
 	MinItems  *int
 	MaxItems  *int
 	Format    string
+	Enum      []string
 }
 
 func parseIntOption(key string, value string) (int, error) {
@@ -44,13 +48,22 @@ func parseSchemaTag(tagValue string, strict bool) (*fieldTag, error) {
 	tag := fieldTag{Name: strings.TrimSpace(elements[0])}
 
 	for _, option := range elements[1:] {
-		option = strings.ToLower(strings.TrimSpace(option))
-		if option == "optional" {
+		option = strings.TrimSpace(option)
+		if strings.EqualFold(option, "optional") {
 			tag.Optional = true
 			continue
 		}
 
 		key, value, hasValue := strings.Cut(option, ":")
+		key = strings.ToLower(strings.TrimSpace(key))
+		if hasValue && key == "enum" {
+			if value == "" {
+				return nil, fmt.Errorf("%w: an empty enum value", ErrMalformedTag)
+			}
+			tag.Enum = append(tag.Enum, value)
+			continue
+		}
+		value = strings.ToLower(value)
 		if hasValue {
 			switch key {
 			case "format":
@@ -87,7 +100,7 @@ func parseSchemaTag(tagValue string, strict bool) (*fieldTag, error) {
 		}
 
 		if strict {
-			return nil, fmt.Errorf("%w: unknown option %q", ErrMalformedTag, option)
+			return nil, fmt.Errorf("%w: unknown option %q", ErrMalformedTag, strings.ToLower(option))
 		}
 	}
 
@@ -138,7 +151,7 @@ func fieldTagFromStructField(structField *reflect.StructField) (*fieldTag, error
 }
 
 // applyFieldTag applies tag constraints to a field schema. Element-level constraints (lengths,
-// bounds, format) on an array field apply to its items.
+// bounds, format, enum) on an array field apply to its items.
 func applyFieldTag(fieldSchema *Schema, tag *fieldTag) error {
 	elementSchema := fieldSchema
 	if fieldSchema.Type == TypeArray {
@@ -182,6 +195,17 @@ func applyFieldTag(fieldSchema *Schema, tag *fieldTag) error {
 			return fmt.Errorf("%w: format on non-text value", ErrMalformedTag)
 		}
 		elementSchema.Format = tag.Format
+	}
+
+	if tag.Enum != nil {
+		if elementSchema == nil || elementSchema.Type != TypeText {
+			return fmt.Errorf("%w: enum on non-text value", ErrMalformedTag)
+		}
+		// As the jsonschema producer has it: a named type declares its values itself.
+		if elementSchema.Enum != nil {
+			return fmt.Errorf("%w: enum on a type that declares its values", ErrMalformedTag)
+		}
+		elementSchema.Enum = tag.Enum
 	}
 
 	return nil
@@ -250,7 +274,12 @@ func schemaFromType(t reflect.Type, visiting map[reflect.Type]bool) (*Schema, er
 		elementSchema.Nullable = true
 		return elementSchema, nil
 	case reflect.String:
-		return &Schema{Type: TypeText}, nil
+		// A string type that declares its values (enum.Enum) holds those alone.
+		values, err := enum.Values(t)
+		if err != nil {
+			return nil, fmt.Errorf("enum values (%s): %w", t, err)
+		}
+		return &Schema{Type: TypeText, Enum: values}, nil
 	case reflect.Bool:
 		return &Schema{Type: TypeBoolean}, nil
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
@@ -301,7 +330,9 @@ func schemaFromType(t reflect.Type, visiting map[reflect.Type]bool) (*Schema, er
 }
 
 // NewFromType derives a schema from a Go type, using the cborschema struct tag, falling back to
-// jsonschema (same grammar) and json (with omitempty and omitzero marking fields optional).
+// jsonschema (same grammar) and json (with omitempty and omitzero marking fields optional). A string
+// type that declares its values through enum.Enum holds those alone, as the jsonschema producer
+// renders it.
 func NewFromType[T any]() (*Schema, error) {
 	t := reflect.TypeFor[T]()
 	for t.Kind() == reflect.Pointer {

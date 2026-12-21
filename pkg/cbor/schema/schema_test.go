@@ -397,3 +397,161 @@ func TestArrayElementFormat(t *testing.T) {
 		t.Errorf("expected an email issue at /members/1, got %v", issues)
 	}
 }
+
+// testLaunch declares its values, as a string type rendered as an enum does.
+type testLaunch string
+
+func (testLaunch) EnumValues() []string { return []string{"qr_code", "autostart"} }
+
+type testEnumBody struct {
+	Language string       `jsonschema:"language,enum:en,enum:sv"`
+	Launch   testLaunch   `json:"launch"`
+	Pointer  *testLaunch  `json:"pointer,omitzero"`
+	Launches []testLaunch `json:"launches,omitzero"`
+	Codes    []string     `cborschema:"codes,optional,enum:RFA1,enum:RFA22"`
+}
+
+// A text field holds only the values its tag's enum options give, case and all, or those its type
+// declares; on an array, each item does. A refusal names the values, not the one sent.
+func TestEnum(t *testing.T) {
+	t.Parallel()
+
+	derivedSchema, err := NewFromType[testEnumBody]()
+	if err != nil {
+		t.Fatalf("new from type: %v", err)
+	}
+
+	valid := func() map[any]any {
+		return map[any]any{"language": "sv", "launch": "qr_code"}
+	}
+
+	testCases := []struct {
+		name string
+		// change makes the valid body into the one under test.
+		change   func(map[any]any)
+		wantPath string
+		// wantMessage is the issue's message; empty for a valid body.
+		wantMessage string
+	}{
+		{name: "valid", change: func(map[any]any) {}},
+		{
+			name: "valid, every field",
+			change: func(body map[any]any) {
+				body["pointer"] = "autostart"
+				body["launches"] = []any{"autostart", "qr_code"}
+				body["codes"] = []any{"RFA22"}
+			},
+		},
+		{name: "a null pointer", change: func(body map[any]any) { body["pointer"] = nil }},
+		{
+			name:        "a value outside the tag's",
+			change:      func(body map[any]any) { body["language"] = "secret-token" },
+			wantPath:    "/language",
+			wantMessage: "expected one of en, sv",
+		},
+		{
+			name:        "a tag's value in another case",
+			change:      func(body map[any]any) { body["codes"] = []any{"rfa1"} },
+			wantPath:    "/codes/0",
+			wantMessage: "expected one of RFA1, RFA22",
+		},
+		{
+			name:        "a value outside the type's",
+			change:      func(body map[any]any) { body["launch"] = "carrier_pigeon" },
+			wantPath:    "/launch",
+			wantMessage: "expected one of qr_code, autostart",
+		},
+		{
+			name:        "behind a pointer",
+			change:      func(body map[any]any) { body["pointer"] = "" },
+			wantPath:    "/pointer",
+			wantMessage: "expected one of qr_code, autostart",
+		},
+		{
+			name:        "an array's item",
+			change:      func(body map[any]any) { body["launches"] = []any{"qr_code", "fax"} },
+			wantPath:    "/launches/1",
+			wantMessage: "expected one of qr_code, autostart",
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			body := valid()
+			testCase.change(body)
+			err := derivedSchema.Validate(body)
+			if testCase.wantMessage == "" {
+				if err != nil {
+					t.Errorf("%s: validate: %v", testCase.name, err)
+				}
+				return
+			}
+			issues := issuesOf(t, err)
+			if len(issues) != 1 || !hasIssue(issues, testCase.wantPath, testCase.wantMessage) {
+				t.Errorf("%s: issues %v, want %q at %s", testCase.name, issues, testCase.wantMessage, testCase.wantPath)
+			}
+			if strings.Contains(err.Error(), "secret-token") {
+				t.Errorf("%s: the value sent is in the error: %v", testCase.name, err)
+			}
+		})
+	}
+
+	clone := derivedSchema.Clone()
+	cloned, original := clone.Properties["language"], derivedSchema.Properties["language"]
+	if cloned == nil || original == nil || len(cloned.Enum) == 0 || len(original.Enum) == 0 {
+		t.Fatal("no language enum")
+	}
+	cloned.Enum[0] = "fi"
+	if original.Enum[0] != "en" {
+		t.Error("a clone shares its enum with the schema")
+	}
+}
+
+func TestEnumMalformed(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name   string
+		derive func() error
+	}{
+		{
+			name: "an empty value",
+			derive: func() error {
+				_, err := NewFromType[struct {
+					Value string `cborschema:"value,enum:"`
+				}]()
+				return err
+			},
+		},
+		{
+			name: "on an integer",
+			derive: func() error {
+				_, err := NewFromType[struct {
+					Value int `jsonschema:"value,enum:1"`
+				}]()
+				return err
+			},
+		},
+		{
+			name: "on a type that declares its values",
+			derive: func() error {
+				_, err := NewFromType[struct {
+					Value testLaunch `jsonschema:"value,enum:fax"`
+				}]()
+				return err
+			},
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			if err := testCase.derive(); !errors.Is(err, ErrMalformedTag) {
+				t.Errorf("%s: got %v, want a malformed tag error", testCase.name, err)
+			}
+		})
+	}
+}

@@ -66,6 +66,9 @@ type Schema struct {
 
 	// Format names a registered format validator (Type = TypeText).
 	Format string
+
+	// Enum, when not empty, is the values text may hold (Type = TypeText).
+	Enum []string
 }
 
 // Issue is a single validation failure at the value identified by Path (a JSON Pointer-style
@@ -222,6 +225,12 @@ func (s *Schema) validateValue(value any, path string, issues *[]*Issue) {
 			addIssue("expected a length of at most %d, got %d", *maxLength, length)
 		}
 
+		// The value is the sender's, and not echoed: it could be anything, a secret sent in the
+		// wrong field among the rest.
+		if len(s.Enum) != 0 && !slices.Contains(s.Enum, typedValue) {
+			addIssue("expected one of %s", strings.Join(s.Enum, ", "))
+		}
+
 		if format := s.Format; format != "" {
 			formatValidator, ok := formatRegistry[format]
 			if !ok {
@@ -333,6 +342,7 @@ func (s *Schema) Clone() *Schema {
 		}
 	}
 	clone.Required = slices.Clone(s.Required)
+	clone.Enum = slices.Clone(s.Enum)
 	clone.AdditionalProperties = s.AdditionalProperties.Clone()
 	clone.Items = s.Items.Clone()
 
