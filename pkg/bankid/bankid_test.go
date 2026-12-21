@@ -2,30 +2,21 @@ package bankid
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json/v2"
 	"encoding/pem"
 	"errors"
-	"io"
-	"math/big"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"regexp"
-	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	bankidTesting "github.com/altshiftab/utils_go/pkg/bankid/testing"
 	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
 )
 
@@ -156,145 +147,9 @@ func TestOrderRequestWire(t *testing.T) {
 	}
 }
 
-// testPki is a root, a server certificate it issues for the loopback address, and a relying party's
-// certificate from another root, as BankID's are.
-type testPki struct {
-	rootPem           []byte
-	serverCertificate tls.Certificate
-	clientCertificate tls.Certificate
-	clientRoots       *x509.CertPool
-}
-
-func newKey(t *testing.T) *ecdsa.PrivateKey {
+func newTestClient(t *testing.T, pki *bankidTesting.Pki, server *httptest.Server, now time.Time) *Client {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("ecdsa generate key: %v", err)
-	}
-	return key
-}
-
-func issue(t *testing.T, template *x509.Certificate, key *ecdsa.PrivateKey, issuer *x509.Certificate, issuerKey *ecdsa.PrivateKey) *x509.Certificate {
-	t.Helper()
-	template.SerialNumber = big.NewInt(time.Now().UnixNano())
-	template.NotBefore = time.Now().Add(-time.Hour)
-	template.NotAfter = time.Now().Add(time.Hour)
-	if issuer == nil {
-		issuer, issuerKey = template, key
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, issuer, &key.PublicKey, issuerKey)
-	if err != nil {
-		t.Fatalf("x509 create certificate: %v", err)
-	}
-	certificate, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatalf("x509 parse certificate: %v", err)
-	}
-	return certificate
-}
-
-func newRoot(t *testing.T, name string) (*x509.Certificate, *ecdsa.PrivateKey) {
-	t.Helper()
-	key := newKey(t)
-	root := issue(t, &x509.Certificate{
-		Subject:               pkix.Name{CommonName: name},
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageCertSign,
-	}, key, nil, nil)
-	return root, key
-}
-
-func newTestPki(t *testing.T) *testPki {
-	t.Helper()
-
-	serverRoot, serverRootKey := newRoot(t, "Test SSL Root")
-	serverKey := newKey(t)
-	server := issue(t, &x509.Certificate{
-		Subject:     pkix.Name{CommonName: "appapi2.test.example"},
-		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback},
-		KeyUsage:    x509.KeyUsageDigitalSignature,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}, serverKey, serverRoot, serverRootKey)
-
-	clientRoot, clientRootKey := newRoot(t, "Test RP CA")
-	clientKey := newKey(t)
-	client := issue(t, &x509.Certificate{
-		Subject:     pkix.Name{CommonName: "Acme RP", Organization: []string{"Acme AB"}},
-		KeyUsage:    x509.KeyUsageDigitalSignature,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-	}, clientKey, clientRoot, clientRootKey)
-
-	clientRoots := x509.NewCertPool()
-	clientRoots.AddCert(clientRoot)
-
-	return &testPki{
-		rootPem:           pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: serverRoot.Raw}),
-		serverCertificate: tls.Certificate{Certificate: [][]byte{server.Raw}, PrivateKey: serverKey},
-		clientCertificate: tls.Certificate{Certificate: [][]byte{client.Raw}, PrivateKey: clientKey},
-		clientRoots:       clientRoots,
-	}
-}
-
-// exchange is what the fake API saw of a request.
-type exchange struct {
-	path         string
-	contentType  string
-	protoMajor   int
-	clientCommon string
-	body         []byte
-}
-
-// newFakeApi starts a server that takes only clients the relying party's root issued, offers HTTP/2
-// beside HTTP/1.1, and answers each request with respond. The function it returns gives the
-// exchanges so far.
-func newFakeApi(t *testing.T, pki *testPki, respond func(*exchange) (int, string)) (*httptest.Server, func() []*exchange) {
-	t.Helper()
-
-	var mutex sync.Mutex
-	var exchanges []*exchange
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		body, err := io.ReadAll(request.Body)
-		if err != nil {
-			t.Errorf("io read all (request body): %v", err)
-		}
-		seen := &exchange{
-			path:        request.URL.Path,
-			contentType: request.Header.Get("Content-Type"),
-			protoMajor:  request.ProtoMajor,
-			body:        body,
-		}
-		if request.TLS != nil && len(request.TLS.PeerCertificates) != 0 {
-			seen.clientCommon = request.TLS.PeerCertificates[0].Subject.CommonName
-		}
-		mutex.Lock()
-		exchanges = append(exchanges, seen)
-		mutex.Unlock()
-
-		status, responseBody := respond(seen)
-		writer.Header().Set("Content-Type", "application/json")
-		writer.WriteHeader(status)
-		_, _ = io.WriteString(writer, responseBody)
-	}))
-	server.EnableHTTP2 = true
-	server.TLS = &tls.Config{
-		Certificates: []tls.Certificate{pki.serverCertificate},
-		ClientAuth:   tls.RequireAndVerifyClientCert,
-		ClientCAs:    pki.clientRoots,
-	}
-	server.StartTLS()
-	t.Cleanup(server.Close)
-
-	return server, func() []*exchange {
-		mutex.Lock()
-		defer mutex.Unlock()
-		return slices.Clone(exchanges)
-	}
-}
-
-func newTestClient(t *testing.T, pki *testPki, server *httptest.Server, now time.Time) *Client {
-	t.Helper()
-	client, err := New(server.URL+"/rp/v6.0", &pki.clientCertificate, pki.rootPem)
+	client, err := New(server.URL+"/rp/v6.0", pki.ClientCertificate, pki.RootPem)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -307,7 +162,7 @@ const startedOrder = `{"orderRef":"131daac9-16c6-4618-beb0-365768f37288","autoSt
 func TestStart(t *testing.T) {
 	t.Parallel()
 
-	pki := newTestPki(t)
+	pki := bankidTesting.NewPki(t)
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 
 	testCases := []struct {
@@ -401,7 +256,7 @@ func TestStart(t *testing.T) {
 			t.Parallel()
 
 			var attempt atomic.Int32
-			server, exchanges := newFakeApi(t, pki, func(*exchange) (int, string) {
+			server, exchanges := bankidTesting.NewApi(t, pki, func(*bankidTesting.Exchange) (int, string) {
 				i := int(attempt.Add(1)) - 1
 				return testCase.statuses[i], testCase.responses[i]
 			})
@@ -418,14 +273,14 @@ func TestStart(t *testing.T) {
 				t.Errorf("attempts = %d, want %d", got, testCase.wantAttempts)
 			}
 			for _, seen := range seenExchanges {
-				if seen.contentType != "application/json" {
-					t.Errorf("content type = %q, want exactly application/json", seen.contentType)
+				if seen.ContentType != "application/json" {
+					t.Errorf("content type = %q, want exactly application/json", seen.ContentType)
 				}
-				if seen.protoMajor != 1 {
-					t.Errorf("protocol = HTTP/%d, want HTTP/1.1", seen.protoMajor)
+				if seen.ProtoMajor != 1 {
+					t.Errorf("protocol = HTTP/%d, want HTTP/1.1", seen.ProtoMajor)
 				}
-				if seen.clientCommon != "Acme RP" {
-					t.Errorf("client certificate = %q, want the relying party's", seen.clientCommon)
+				if seen.ClientCommonName != "Acme RP" {
+					t.Errorf("client certificate = %q, want the relying party's", seen.ClientCommonName)
 				}
 			}
 
@@ -449,11 +304,11 @@ func TestStart(t *testing.T) {
 			}
 
 			last := seenExchanges[len(seenExchanges)-1]
-			if last.path != testCase.wantPath {
-				t.Errorf("path = %q, want %q", last.path, testCase.wantPath)
+			if last.Path != testCase.wantPath {
+				t.Errorf("path = %q, want %q", last.Path, testCase.wantPath)
 			}
-			if testCase.wantBody != "" && string(last.body) != testCase.wantBody {
-				t.Errorf("body = %s, want %s", last.body, testCase.wantBody)
+			if testCase.wantBody != "" && string(last.Body) != testCase.wantBody {
+				t.Errorf("body = %s, want %s", last.Body, testCase.wantBody)
 			}
 			if order.OrderRef != "131daac9-16c6-4618-beb0-365768f37288" || order.QrStartSecret != "d28db9a7-4cde-429e-a983-359be676944c" {
 				t.Errorf("order = %+v", order)
@@ -483,7 +338,7 @@ const completeOrder = `{
 func TestCollect(t *testing.T) {
 	t.Parallel()
 
-	pki := newTestPki(t)
+	pki := bankidTesting.NewPki(t)
 	const orderRef = "131daac9-16c6-4618-beb0-365768f37288"
 
 	testCases := []struct {
@@ -578,12 +433,12 @@ func TestCollect(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			server, exchanges := newFakeApi(t, pki, func(*exchange) (int, string) { return testCase.status, testCase.response })
+			server, exchanges := bankidTesting.NewApi(t, pki, func(*bankidTesting.Exchange) (int, string) { return testCase.status, testCase.response })
 			client := newTestClient(t, pki, server, time.Now())
 
 			collected, err := client.Collect(context.Background(), orderRef)
 
-			if seen := exchanges(); len(seen) != 1 || seen[0].path != "/rp/v6.0/collect" || string(seen[0].body) != `{"orderRef":"`+orderRef+`"}` {
+			if seen := exchanges(); len(seen) != 1 || seen[0].Path != "/rp/v6.0/collect" || string(seen[0].Body) != `{"orderRef":"`+orderRef+`"}` {
 				t.Errorf("exchanges = %+v", seen)
 			}
 			if testCase.wantErr {
@@ -611,7 +466,7 @@ func TestCollect(t *testing.T) {
 func TestCancel(t *testing.T) {
 	t.Parallel()
 
-	pki := newTestPki(t)
+	pki := bankidTesting.NewPki(t)
 
 	testCases := []struct {
 		name     string
@@ -628,14 +483,14 @@ func TestCancel(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			server, exchanges := newFakeApi(t, pki, func(*exchange) (int, string) { return testCase.status, "{}" })
+			server, exchanges := bankidTesting.NewApi(t, pki, func(*bankidTesting.Exchange) (int, string) { return testCase.status, "{}" })
 			client := newTestClient(t, pki, server, time.Now())
 
 			err := client.Cancel(context.Background(), testCase.orderRef)
 			if (err != nil) != testCase.wantErr {
 				t.Fatalf("Cancel() error = %v, want error %t", err, testCase.wantErr)
 			}
-			if seen := exchanges(); testCase.orderRef != "" && (len(seen) != 1 || seen[0].path != "/rp/v6.0/cancel") {
+			if seen := exchanges(); testCase.orderRef != "" && (len(seen) != 1 || seen[0].Path != "/rp/v6.0/cancel") {
 				t.Errorf("exchanges = %+v", seen)
 			}
 		})
@@ -645,8 +500,8 @@ func TestCancel(t *testing.T) {
 func TestServerTrust(t *testing.T) {
 	t.Parallel()
 
-	pki := newTestPki(t)
-	otherRoot, _ := newRoot(t, "Another Root")
+	pki := bankidTesting.NewPki(t)
+	otherRoot, _ := bankidTesting.NewRoot(t, "Another Root")
 	otherRootPem := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: otherRoot.Raw})
 
 	testCases := []struct {
@@ -654,7 +509,7 @@ func TestServerTrust(t *testing.T) {
 		rootPem []byte
 		wantErr bool
 	}{
-		{name: "the server's root", rootPem: pki.rootPem},
+		{name: "the server's root", rootPem: pki.RootPem},
 		{name: "another root", rootPem: otherRootPem, wantErr: true},
 		{name: "the production root", rootPem: ProductionRootPem, wantErr: true},
 	}
@@ -663,8 +518,8 @@ func TestServerTrust(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			server, exchanges := newFakeApi(t, pki, func(*exchange) (int, string) { return http.StatusOK, startedOrder })
-			client, err := New(server.URL, &pki.clientCertificate, testCase.rootPem)
+			server, exchanges := bankidTesting.NewApi(t, pki, func(*bankidTesting.Exchange) (int, string) { return http.StatusOK, startedOrder })
+			client, err := New(server.URL, pki.ClientCertificate, testCase.rootPem)
 			if err != nil {
 				t.Fatalf("New() error = %v", err)
 			}
@@ -687,7 +542,7 @@ func TestServerTrust(t *testing.T) {
 func TestNewHttpClient(t *testing.T) {
 	t.Parallel()
 
-	pki := newTestPki(t)
+	pki := bankidTesting.NewPki(t)
 
 	testCases := []struct {
 		name        string
@@ -695,11 +550,11 @@ func TestNewHttpClient(t *testing.T) {
 		rootPem     []byte
 		wantErr     bool
 	}{
-		{name: "production", certificate: &pki.clientCertificate, rootPem: ProductionRootPem},
-		{name: "test", certificate: &pki.clientCertificate, rootPem: TestRootPem},
+		{name: "production", certificate: pki.ClientCertificate, rootPem: ProductionRootPem},
+		{name: "test", certificate: pki.ClientCertificate, rootPem: TestRootPem},
 		{name: "no certificate", certificate: nil, rootPem: TestRootPem, wantErr: true},
 		{name: "an empty certificate", certificate: &tls.Certificate{}, rootPem: TestRootPem, wantErr: true},
-		{name: "no root", certificate: &pki.clientCertificate, rootPem: []byte("not pem"), wantErr: true},
+		{name: "no root", certificate: pki.ClientCertificate, rootPem: []byte("not pem"), wantErr: true},
 	}
 
 	for _, testCase := range testCases {

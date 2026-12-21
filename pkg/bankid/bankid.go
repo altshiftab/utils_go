@@ -13,6 +13,11 @@
 // The QR code's secret, qrStartSecret, is the relying party's and BankID's: it stays with the backend,
 // which hands the frontend the computed content, never the secret.
 //
+// Beside the client: the user messages BankID recommends for where an order stands
+// (CollectMessage, ErrorMessage), what a completed order's signature says was signed
+// (ReadSignedData), and when its OCSP response was produced (OcspProducedAt). Package
+// bankid/testing stands in for the API in tests.
+//
 // See https://developers.bankid.com.
 package bankid
 
