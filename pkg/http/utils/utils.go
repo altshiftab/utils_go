@@ -143,6 +143,13 @@ func fetch(ctx context.Context, request *http.Request, fetchConfig *fetch_config
 	defer func() {
 		if slog.Default().Enabled(ctx, slog.LevelDebug) {
 			debugCtx := altshiftHttpContext.WithHttpContextValue(ctx, httpContext)
+			// A private exchange is logged as an error from it is: without its bodies and its query,
+			// whatever the level, for debugging is no reason to write a mail or a secret down.
+			if fetchConfig.Private {
+				debugCtx = altshiftHttpContext.WithBodiesOmitted(
+					altshiftHttpContext.WithHttpContextValue(ctx, privateHttpContext(httpContext)),
+				)
+			}
 
 			if err != nil {
 				debugCtx = altshiftContext.WithError(debugCtx, err)

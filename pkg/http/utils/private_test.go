@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -172,5 +173,57 @@ func TestFetch_Private(t *testing.T) {
 				t.Errorf("the body readable from the error is %q", body)
 			}
 		})
+	}
+}
+
+// A private exchange is written to the debug log as it is to an error: what was asked and answered,
+// without the bodies or the query.
+//
+//nolint:paralleltest // Replaces the default logger, which is global.
+func TestFetch_PrivateDebugLog(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"answer":"` + sentinel + `"}`))
+	}))
+	t.Cleanup(server.Close)
+
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	testCases := []struct {
+		name    string
+		private bool
+	}{
+		{name: "public", private: false},
+		{name: "private", private: true},
+	}
+	for _, testCase := range testCases {
+		var buffer bytes.Buffer
+		slog.SetDefault(http_logger.New(
+			http_logger_config.WithWriter(&buffer),
+			http_logger_config.WithLogLevel(slog.LevelDebug),
+			http_logger_config.WithHttpContextExtractor(http_context_extractor.New()),
+		).Logger)
+
+		_, _, err := altshiftHttpUtils.Fetch(
+			context.Background(),
+			server.URL+"/search?q="+sentinel,
+			fetch_config.WithMethod(http.MethodPost),
+			fetch_config.WithBody([]byte(`{"question":"`+sentinel+`"}`)),
+			fetch_config.WithPrivate(testCase.private),
+		)
+		if err != nil {
+			t.Fatalf("%s: fetch: %v", testCase.name, err)
+		}
+
+		line := buffer.String()
+		if !strings.Contains(line, altshiftHttpUtils.FetchPerformedMessage) || !strings.Contains(line, `"status_code":200`) || !strings.Contains(line, `"/search"`) {
+			t.Errorf("%s: the fetch is not logged as performed: %s", testCase.name, line)
+		}
+		// Public, the sentinel is written in both bodies and the query, so the private case can see
+		// it at all.
+		if written := strings.Contains(line, sentinel); written == testCase.private {
+			t.Errorf("%s: the sentinel is written: %t: %s", testCase.name, written, line)
+		}
 	}
 }
