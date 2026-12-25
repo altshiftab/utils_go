@@ -29,6 +29,8 @@ func noContentEndpoint() *endpoint.Endpoint {
 	return &endpoint.Endpoint{
 		Path:   "/",
 		Method: http.MethodGet,
+		// Served to whoever asks, and says so: without it Validate refuses the endpoint.
+		Public: true,
 		Handler: func(_ *http.Request, _ []byte) (*muxResponse.Response, *muxResponseError.ResponseError) {
 			return &muxResponse.Response{StatusCode: http.StatusNoContent}, nil
 		},
@@ -314,8 +316,49 @@ func TestNew(t *testing.T) {
 			if service.Mux == nil {
 				t.Fatal("nil mux")
 			}
+			// What the service adds of its own has to pass what a service is to check before it
+			// serves: one that calls Validate must not be refused for an endpoint it never wrote.
+			if err := service.Mux.Validate(); err != nil {
+				t.Errorf("mux validate: %v", err)
+			}
 
 			testCase.check(t, service)
+		})
+	}
+}
+
+// Every endpoint the service can add of its own, under each profile: none of them is one Validate
+// refuses, so a service that adds only endpoints that say what they are starts.
+func TestNewEndpointsAreValid(t *testing.T) {
+	t.Parallel()
+
+	for _, profile := range service_config.Profiles() {
+		t.Run(string(profile), func(t *testing.T) {
+			t.Parallel()
+
+			service, err := New(
+				service_config.WithProfile(profile),
+				service_config.WithHost("example.com"),
+				service_config.WithRobotsTxt(true),
+				service_config.WithSitemap(true),
+				service_config.WithReporting(true),
+				service_config.WithSecurityTxt(true),
+				service_config.WithGeneralOptionsHandler(true),
+				service_config.WithErrorLog(log.New(io.Discard, "", 0)),
+			)
+			if err != nil {
+				t.Fatalf("new: %v", err)
+			}
+			if service == nil || service.Mux == nil {
+				t.Fatal("nil service or mux")
+			}
+			if len(service.Mux.EndpointMap) == 0 {
+				t.Fatal("the service added no endpoint to validate")
+			}
+
+			if err := service.Mux.Validate(); err != nil {
+				t.Errorf("mux validate: %v", err)
+			}
 		})
 	}
 }
