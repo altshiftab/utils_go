@@ -149,7 +149,8 @@ func (c *Client) ListJobs(
 // TotalBytesBilled, is in it only where the query completed within the first wait: the API leaves it out of the
 // answers to the waiting. TotalBytesProcessed, which the bill is rounded up from, is always there.
 //
-// A dry run completes at once and has no rows, so onRows is not called for one. An error from onRows ends the
+// A dry run completes at once and has no rows, so onRows is not called for one. With no onRows, nothing is read
+// beyond the first page, which there is no one to hand the rest to. An error from onRows ends the
 // reading and is returned. Cancelling the context ends the waiting, not the query: BigQuery runs it to its end and
 // bills it all the same.
 func (c *Client) QueryFunc(
@@ -200,8 +201,12 @@ func (c *Client) QueryFunc(
 	}
 
 	completed := response
+	if onRows == nil {
+		return completed, nil
+	}
+
 	for {
-		if onRows != nil && len(response.Rows) != 0 {
+		if len(response.Rows) != 0 {
 			if err := onRows(completed.Schema, response.Rows); err != nil {
 				return nil, fmt.Errorf("on rows: %w", err)
 			}

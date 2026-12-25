@@ -313,6 +313,34 @@ func TestQueryFuncDryRun(t *testing.T) {
 
 var errStop = errors.New("stop")
 
+// noRows takes the rows handed to it and does nothing with them.
+func noRows(*table_schema.Schema, []*table_row.Row) error { return nil }
+
+// TestQueryFuncNoOnRows checks that later pages are not fetched when there is nothing to hand them to.
+func TestQueryFuncNoOnRows(t *testing.T) {
+	t.Parallel()
+
+	var requests int
+	client := newClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(
+			`{"jobComplete":true,"jobReference":{"jobId":"job-1"},"totalRows":"2","pageToken":"p2","rows":[{"f":[{"v":"a"}]}]}`,
+		))
+	})
+
+	response, err := client.QueryFunc(context.Background(), "test-proj", query_request.NewStandardSql("SELECT 1"), nil)
+	if err != nil {
+		t.Fatalf("query func: %v", err)
+	}
+	if requests != 1 {
+		t.Errorf("requests = %d, want 1", requests)
+	}
+	if response.TotalRows != 2 || len(response.Rows) != 1 {
+		t.Errorf("response = %d rows of %d, want the first page of 2", len(response.Rows), response.TotalRows)
+	}
+}
+
 func TestQueryFuncErrors(t *testing.T) {
 	t.Parallel()
 
@@ -341,6 +369,7 @@ func TestQueryFuncErrors(t *testing.T) {
 		{
 			name:      "page refused",
 			responses: []string{`{"jobComplete":true,` + jobReference + `,"pageToken":"p2",` + row + `}`},
+			onRows:    noRows,
 			status:    http.StatusBadRequest,
 			wantErr:   altshiftHttpErrors.ErrNon2xxStatusCode,
 		},
@@ -350,6 +379,7 @@ func TestQueryFuncErrors(t *testing.T) {
 				`{"jobComplete":true,` + jobReference + `,"pageToken":"p2",` + row + `}`,
 				`{"jobComplete":false,` + jobReference + `}`,
 			},
+			onRows:  noRows,
 			wantErr: bigquery.ErrResultPageIncomplete,
 		},
 		{
@@ -359,6 +389,7 @@ func TestQueryFuncErrors(t *testing.T) {
 		{
 			name:      "more pages with no job named",
 			responses: []string{`{"jobComplete":true,"pageToken":"p2",` + row + `}`},
+			onRows:    noRows,
 		},
 		{
 			name:      "on rows fails",
