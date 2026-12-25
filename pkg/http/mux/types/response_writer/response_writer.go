@@ -45,9 +45,14 @@ const (
 var DefaultDocumentHeaders = map[string]string{
 	"Cross-Origin-Opener-Policy":   sameOrigin,
 	"Cross-Origin-Embedder-Policy": "require-corp",
-	"Content-Security-Policy":      DefaultContentSecurityPolicyString,
-	"Permissions-Policy":           "geolocation=(), microphone=(), camera=(), payment=(), usb=(), display-capture=()",
-	"Referrer-Policy":              sameOrigin,
+	// Asks for a process of the origin's own, apart from the other origins of its site. The two headers above
+	// give a document that already, so this is for one that has to drop the embedder policy, to frame a page
+	// that does not opt in. It is on every document since a browser goes by the first answer it has from an
+	// origin. It is a hint, which a browser may leave unheeded, and not a boundary to rely on.
+	"Origin-Agent-Cluster":    "?1",
+	"Content-Security-Policy": DefaultContentSecurityPolicyString,
+	"Permissions-Policy":      "geolocation=(), microphone=(), camera=(), payment=(), usb=(), display-capture=()",
+	"Referrer-Policy":         sameOrigin,
 }
 
 type ResponseWriter struct {

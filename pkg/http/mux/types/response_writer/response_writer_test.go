@@ -112,6 +112,30 @@ func TestWriteResponse_DocumentHeaders(t *testing.T) {
 	if got := recorder.Header().Get("Cross-Origin-Opener-Policy"); got != "same-origin" {
 		t.Errorf("Cross-Origin-Opener-Policy = %q, want same-origin", got)
 	}
+	if got := recorder.Header().Get("Origin-Agent-Cluster"); got != "?1" {
+		t.Errorf("Origin-Agent-Cluster = %q, want ?1", got)
+	}
+}
+
+// A document that drops the embedder policy, to frame a page that does not opt in, is no longer
+// cross-origin isolated, and still asks for a process of its origin's own.
+func TestWriteResponse_OriginAgentClusterWithoutEmbedderPolicy(t *testing.T) {
+	t.Parallel()
+
+	recorder := writeAndRecord(t, &muxTypesResponse.Response{
+		Body: []byte("<html></html>"),
+		Headers: []*muxTypesResponse.HeaderEntry{
+			{Name: "Content-Type", Value: "text/html"},
+			{Name: "Cross-Origin-Embedder-Policy", Value: "", Overwrite: true},
+		},
+	})
+
+	if got := recorder.Header().Get("Cross-Origin-Embedder-Policy"); got != "" {
+		t.Errorf("Cross-Origin-Embedder-Policy = %q, want none", got)
+	}
+	if got := recorder.Header().Get("Origin-Agent-Cluster"); got != "?1" {
+		t.Errorf("Origin-Agent-Cluster = %q, want ?1", got)
+	}
 }
 
 func TestWriteResponse_Compression(t *testing.T) {
