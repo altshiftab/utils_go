@@ -404,3 +404,76 @@ func TestQueryFuncErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestListJobs(t *testing.T) {
+	t.Parallel()
+
+	pages := map[string]string{
+		"": `{"jobs":[{"id":"a","statistics":{"query":{"totalBytesBilled":"10"}}},{"id":"b"}],"nextPageToken":"p2"}`,
+		"p2": `{"jobs":[{"id":"c","configuration":{"jobType":"QUERY","dryRun":true},` +
+			`"statistics":{"creationTime":"1798200000000","query":{"totalBytesBilled":"5","cacheHit":true}}}]}`,
+	}
+
+	var gotQueries []string
+	client := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/bigquery/v2/projects/test-proj/jobs" {
+			t.Errorf("request = %s %s, want the project's jobs", r.Method, r.URL.Path)
+		}
+		gotQueries = append(gotQueries, r.URL.Query().Encode())
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(pages[r.URL.Query().Get("pageToken")]))
+	})
+
+	query := url.Values{"allUsers": {"true"}, "minCreationTime": {"1798000000000"}}
+	jobs, err := client.ListJobs(context.Background(), "test-proj", query)
+	if err != nil {
+		t.Fatalf("list jobs: %v", err)
+	}
+
+	wantQueries := []string{
+		"allUsers=true&minCreationTime=1798000000000",
+		"allUsers=true&minCreationTime=1798000000000&pageToken=p2",
+	}
+	if !slices.Equal(gotQueries, wantQueries) {
+		t.Errorf("queries = %q, want %q", gotQueries, wantQueries)
+	}
+	// The caller's query is its own, with no page token left in it.
+	if query.Has("pageToken") {
+		t.Error("the caller's query was given a page token")
+	}
+
+	var ids []string
+	var billed int64
+	for _, job := range jobs {
+		ids = append(ids, job.Id)
+		billed += job.BytesBilled()
+	}
+	if !slices.Equal(ids, []string{"a", "b", "c"}) {
+		t.Errorf("jobs = %q, want a, b and c", ids)
+	}
+	if billed != 15 {
+		t.Errorf("bytes billed = %d, want 15", billed)
+	}
+	if len(jobs) != 3 {
+		t.Fatalf("jobs = %d, want 3", len(jobs))
+	}
+	last := jobs[2]
+	if last.Configuration == nil || !last.Configuration.DryRun {
+		t.Errorf("the last job's configuration = %+v, want a dry run", last.Configuration)
+	}
+	if last.Statistics == nil || last.Statistics.CreationTime != 1_798_200_000_000 {
+		t.Errorf("the last job's statistics = %+v, want its creation time", last.Statistics)
+	}
+
+	if _, err := client.ListJobs(context.Background(), "", nil); err == nil {
+		t.Error("list jobs with no project: no error")
+	}
+
+	refusing := newClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	})
+	if _, err := refusing.ListJobs(context.Background(), "test-proj", nil); !errors.Is(err, altshiftHttpErrors.ErrNon2xxStatusCode) {
+		t.Errorf("list jobs refused: error = %v, want a status code error", err)
+	}
+}

@@ -11,6 +11,8 @@ import (
 	"strconv"
 
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/bigquery/bigquery_config"
+	"github.com/altshiftab/utils_go/pkg/cloud/gcp/bigquery/types/job"
+	"github.com/altshiftab/utils_go/pkg/cloud/gcp/bigquery/types/job_list"
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/bigquery/types/query_request"
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/bigquery/types/query_response"
 	"github.com/altshiftab/utils_go/pkg/cloud/gcp/bigquery/types/table_row"
@@ -102,6 +104,41 @@ func (c *Client) GetQueryResults(
 	return rest.GetJson[query_response.Response](
 		ctx,
 		rest.Url(c.baseUrl, query, "projects", project, "queries", jobId),
+		slices.Concat(c.config.FetchOptions, options),
+	)
+}
+
+// ListJobs lists the jobs of a project, the queries run in it among them, newest first, each with what it scanned
+// and was billed. Listing runs no query and costs nothing. The query parameters are those of jobs.list: allUsers,
+// for the jobs of everyone rather than the caller's own, which takes bigquery.jobs.listAll; minCreationTime and
+// maxCreationTime, in milliseconds since the epoch; stateFilter; projection, which has to be full for a job's
+// configuration to be there; and maxResults, the size of a page. Every page is fetched.
+func (c *Client) ListJobs(
+	ctx context.Context,
+	project string,
+	query url.Values,
+	options ...fetch_config.Option,
+) ([]*job.Job, error) {
+	if project == "" {
+		return nil, altshiftErrors.NewWithTrace(empty_error.New("project"))
+	}
+
+	return rest.ListPaginated(
+		ctx,
+		func(pageToken string) string {
+			pageQuery := url.Values{}
+			for name, values := range query {
+				pageQuery[name] = slices.Clone(values)
+			}
+			if pageToken != "" {
+				pageQuery.Set("pageToken", pageToken)
+			}
+
+			return rest.Url(c.baseUrl, pageQuery, "projects", project, "jobs")
+		},
+		func(list *job_list.List) ([]*job.Job, string) {
+			return list.Jobs, list.NextPageToken
+		},
 		slices.Concat(c.config.FetchOptions, options),
 	)
 }
