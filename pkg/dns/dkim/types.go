@@ -3,6 +3,7 @@ package dkim
 import (
 	"crypto"
 	"crypto/ed25519"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -129,6 +130,13 @@ func ParseKey(data string, keyType string) (crypto.PublicKey, error) {
 	case "rsa":
 		key, err := altshiftCrypto.PublicKeyFromDer[crypto.PublicKey](keyData)
 		if err != nil {
+			// RFC 6376 section 3.6.1 defines the value as a bare RSAPublicKey, while its own
+			// examples, and nearly every record published, wrap it in a SubjectPublicKeyInfo.
+			// Verifiers take both, so a record holding either is a valid one.
+			if rsaPublicKey, pkcs1Err := x509.ParsePKCS1PublicKey(keyData); pkcs1Err == nil {
+				return rsaPublicKey, nil
+			}
+
 			return nil, fmt.Errorf("public key from der: %w", err)
 		}
 

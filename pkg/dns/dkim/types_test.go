@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rsa"
+	"crypto/x509"
 	"encoding/asn1"
 	"encoding/base64"
 	"errors"
@@ -251,5 +252,36 @@ func TestGetKeyData(t *testing.T) {
 				t.Fatalf("mismatch, expected: %v, got: %v", expected, keyData)
 			}
 		})
+	}
+}
+
+// RFC 6376 section 3.6.1 defines an rsa key as a bare RSAPublicKey, though nearly every record
+// wraps it in a SubjectPublicKeyInfo. Both are the same key.
+func TestParseKey_RsaEncodings(t *testing.T) {
+	t.Parallel()
+
+	const subjectPublicKeyInfo = "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDkHlOQoBTzWRiGs5V6NpP3idY6Wk08a5qhdR6wy5bdOKb2jLQiY/J16JYi0Qvx/byYzCNb3W91y3FutACDfzwQ/BC/e/8uBsCR+yz1Lxj+PL6lHvqMKrM3rG4hstT5QjvHO9PzoxZyVYLzBfO2EeC3Ip3G+2kryOTIKT+l/K4w3QIDAQAB"
+
+	key, err := ParseKey(subjectPublicKeyInfo, "rsa")
+	if err != nil {
+		t.Fatalf("ParseKey(SubjectPublicKeyInfo) = %v, want nil", err)
+	}
+	expected, ok := key.(*rsa.PublicKey)
+	if !ok || expected == nil {
+		t.Fatalf("ParseKey(SubjectPublicKeyInfo) type = %T, want *rsa.PublicKey", key)
+	}
+
+	bare := base64.StdEncoding.EncodeToString(x509.MarshalPKCS1PublicKey(expected))
+
+	key, err = ParseKey(bare, "rsa")
+	if err != nil {
+		t.Fatalf("ParseKey(RSAPublicKey) = %v, want nil", err)
+	}
+	if !expected.Equal(key) {
+		t.Errorf("ParseKey(RSAPublicKey) = %v, want %v", key, expected)
+	}
+
+	if _, err := ParseRecord([]byte("v=DKIM1; k=rsa; p=" + bare)); err != nil {
+		t.Errorf("ParseRecord(RSAPublicKey) = %v, want nil", err)
 	}
 }
