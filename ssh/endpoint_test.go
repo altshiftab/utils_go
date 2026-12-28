@@ -34,6 +34,16 @@ Match host media
 Host MEDIA-OLD
     ServerAliveInterval 5
 `
+	const commented = `
+Host media # not elsewhere
+    HostName 192.0.2.7 # primary
+    User "keeper" # u
+    Port 8022	# p
+    IdentitiesOnly true # why
+    IdentityFile "~/.ssh/my key" # key
+    ServerAliveInterval 1m30s # s
+    ServerAliveCountMax 5 # n
+`
 	common := []string{"~/.ssh/id_example.pub"}
 	testCases := []struct {
 		name, config, alias string
@@ -45,6 +55,10 @@ Host MEDIA-OLD
 		{"not named", config, "elsewhere", &Endpoint{"elsewhere:22", "me", common, true, time.Minute, 3}},
 		{"in quotes", "Host \"media\" \"backup one\" !\"media-old\"\nPort 2200\n", "media", &Endpoint{"media:2200", "me", nil, false, 0, 3}},
 		{"nothing configured", "", "2001:db8::1", &Endpoint{"[2001:db8::1]:22", "me", nil, false, 0, 3}},
+		{"comments after the values", commented, "media", &Endpoint{"192.0.2.7:8022", "keeper", []string{"~/.ssh/my key"}, true, 90 * time.Second, 5}},
+		{"a comment after the patterns", commented, "elsewhere", &Endpoint{"elsewhere:22", "me", nil, false, 0, 3}},
+		{"a # within a word", "HostName 192.0.2.8#x\nUser '#a'", "a", &Endpoint{"192.0.2.8#x:22", "#a", nil, false, 0, 3}},
+		{"escapes", `User a\ b\"c\d`, "a", &Endpoint{"a:22", `a b"c\d`, nil, false, 0, 3}},
 		{"values that are not numbers", "ServerAliveInterval often\nServerAliveCountMax -1", "a", &Endpoint{"a:22", "me", nil, false, 0, 3}},
 	}
 	for _, testCase := range testCases { //nolint:paralleltest // The environment is set.
@@ -114,6 +128,34 @@ func TestWildcardMatch(t *testing.T) {
 			t.Parallel()
 			if got := wildcardMatch(testCase.pattern, testCase.name); got != testCase.want {
 				t.Fatalf("wildcardMatch() = %t", got)
+			}
+		})
+	}
+}
+
+func TestConfigTime(t *testing.T) {
+	t.Parallel()
+	testCases := []struct {
+		name, value string
+		want        time.Duration
+	}{
+		{"none", "", 0},
+		{"seconds", "90", 90 * time.Second},
+		{"a unit", "2h", 2 * time.Hour},
+		{"upper case", "1M", time.Minute},
+		{"several", "1w1d1h1m1s", 8*24*time.Hour + time.Hour + time.Minute + time.Second},
+		{"seconds last without a unit", "1m30", 90 * time.Second},
+		{"an unknown unit", "1y", 0},
+		{"a unit alone", "m", 0},
+		{"negative", "-1", 0},
+		{"too long", "9223372036854775807w", 0},
+		{"too long together", "9223372036s1h", 0},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			if got := configTime(testCase.value); got != testCase.want {
+				t.Fatalf("configTime(%q) = %v, want %v", testCase.value, got, testCase.want)
 			}
 		})
 	}

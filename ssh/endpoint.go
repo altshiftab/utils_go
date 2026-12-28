@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net"
 	"os"
 	"os/user"
@@ -72,20 +73,21 @@ func ResolveEndpoint(config io.Reader, alias string) (*Endpoint, error) {
 	inBlock := true
 	scanner := bufio.NewScanner(config)
 	for scanner.Scan() {
-		key, value := configLine(scanner.Text())
+		key, arguments := configLine(scanner.Text())
 		switch key {
 		case "":
 			continue
 		case "host":
-			inBlock = hostMatches(value, alias)
+			inBlock = hostMatches(arguments, alias)
 			continue
 		case "match":
 			inBlock = false
 			continue
 		}
-		if !inBlock {
+		if !inBlock || len(arguments) == 0 {
 			continue
 		}
+		value := arguments[0]
 		if key == "identityfile" {
 			identityFiles = append(identityFiles, value)
 			continue
@@ -102,11 +104,9 @@ func ResolveEndpoint(config io.Reader, alias string) (*Endpoint, error) {
 		Address:        net.JoinHostPort(cmp.Or(values["hostname"], alias), cmp.Or(values["port"], defaultPort)),
 		User:           cmp.Or(values["user"], userName()),
 		IdentityFiles:  identityFiles,
-		IdentitiesOnly: strings.EqualFold(values["identitiesonly"], "yes"),
+		IdentitiesOnly: isYes(values["identitiesonly"]),
+		AliveInterval:  configTime(values["serveraliveinterval"]),
 		AliveCount:     defaultAliveCount,
-	}
-	if seconds, err := strconv.Atoi(values["serveraliveinterval"]); err == nil && seconds > 0 {
-		endpoint.AliveInterval = time.Duration(seconds) * time.Second
 	}
 	if count, err := strconv.Atoi(values["serveralivecountmax"]); err == nil && count > 0 {
 		endpoint.AliveCount = count
@@ -135,33 +135,112 @@ func inSshDirectory(name string) (string, error) {
 	return filepath.Join(home, ".ssh", name), nil
 }
 
-// configLine splits a line into its keyword, in lower case, and its value, which whitespace, an equals sign or both
+// isYes reports whether a flag is set, which ssh takes either word for.
+func isYes(value string) bool {
+	return strings.EqualFold(value, "yes") || strings.EqualFold(value, "true")
+}
+
+// configTime reads a time as ssh writes them: numbers with a unit each, s, m, h, d or w, which are added up, a number
+// without one being seconds. What is not such a time is none at all.
+func configTime(value string) time.Duration {
+	var total time.Duration
+	for value != "" {
+		end := strings.IndexFunc(value, func(r rune) bool { return r < '0' || r > '9' })
+		unit := time.Second
+		digits := value
+		if end >= 0 {
+			digits = value[:end]
+			switch value[end] {
+			case 's', 'S':
+			case 'm', 'M':
+				unit = time.Minute
+			case 'h', 'H':
+				unit = time.Hour
+			case 'd', 'D':
+				unit = 24 * time.Hour
+			case 'w', 'W':
+				unit = 7 * 24 * time.Hour
+			default:
+				return 0
+			}
+			value = value[end+1:]
+		} else {
+			value = ""
+		}
+		count, err := strconv.ParseInt(digits, 10, 64)
+		if err != nil || count > int64((math.MaxInt64-total)/unit) {
+			return 0
+		}
+		total += time.Duration(count) * unit
+	}
+	return total
+}
+
+// configLine splits a line into its keyword, in lower case, and its arguments, which whitespace, an equals sign or both
 // separate. A blank line or a comment has no keyword.
-func configLine(line string) (string, string) {
+func configLine(line string) (string, []string) {
 	line = strings.TrimSpace(line)
 	if line == "" || strings.HasPrefix(line, "#") {
-		return "", ""
+		return "", nil
 	}
 	end := strings.IndexAny(line, " \t=")
 	if end < 0 {
-		return strings.ToLower(line), ""
+		return strings.ToLower(line), nil
 	}
 	value := strings.TrimLeft(line[end:], " \t")
 	if rest, ok := strings.CutPrefix(value, "="); ok {
-		value = strings.TrimLeft(rest, " \t")
+		value = rest
 	}
-	if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
-		value = value[1 : len(value)-1]
+	return strings.ToLower(line[:end]), configArguments(value)
+}
+
+// configArguments splits a value into its words as ssh does. Quotes, single or double, hold a word together and are left
+// out of it, a backslash takes a quote, a backslash or, outside quotes, a space as it is, and a # where a word would begin
+// starts a comment.
+func configArguments(value string) []string {
+	var arguments []string
+	var word strings.Builder
+	inWord := false
+	var quote byte
+	for at := 0; at < len(value); at++ {
+		char := value[at]
+		switch {
+		case char == '\\' && at+1 < len(value) && (strings.IndexByte(`"'\`, value[at+1]) >= 0 || quote == 0 && value[at+1] == ' '):
+			at++
+			word.WriteByte(value[at])
+			inWord = true
+		case quote != 0 && char == quote:
+			quote = 0
+		case quote != 0:
+			word.WriteByte(char)
+		case char == '"' || char == '\'':
+			quote = char
+			inWord = true
+		case char == ' ' || char == '\t':
+			if inWord {
+				arguments = append(arguments, word.String())
+				word.Reset()
+				inWord = false
+			}
+		case char == '#' && !inWord:
+			return arguments
+		default:
+			word.WriteByte(char)
+			inWord = true
+		}
 	}
-	return strings.ToLower(line[:end]), value
+	if inWord {
+		arguments = append(arguments, word.String())
+	}
+	return arguments
 }
 
 // hostMatches reports whether a Host line's patterns match an alias, whatever the case.
-func hostMatches(patterns string, alias string) bool {
+func hostMatches(patterns []string, alias string) bool {
 	alias = strings.ToLower(alias)
 	matched := false
-	for pattern := range strings.FieldsSeq(strings.ToLower(patterns)) {
-		pattern, negated := strings.CutPrefix(strings.ReplaceAll(pattern, `"`, ""), "!")
+	for _, pattern := range patterns {
+		pattern, negated := strings.CutPrefix(strings.ToLower(pattern), "!")
 		if !wildcardMatch(pattern, alias) {
 			continue
 		}
