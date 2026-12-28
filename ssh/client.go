@@ -1,6 +1,6 @@
 // Package ssh connects to hosts over SSH within the process: to the host an alias in ~/.ssh/config names, whose key
-// known_hosts holds, with a key the ssh agent signs with. No ssh program is started, and no key is read: one that a TPM
-// holds stays there.
+// known_hosts holds, with a key the ssh agent signs with. No ssh program is started, and no private key is used: one that a
+// TPM holds stays there.
 //
 // It is a module of its own, so that golang.org/x/crypto comes with it to those who import it alone.
 package ssh
@@ -39,6 +39,9 @@ var (
 	// ErrNoIdentity is an agent that holds none of the keys the config allows.
 	ErrNoIdentity = errors.New("the ssh agent holds none of the identities to use")
 )
+
+// defaultIdentityFiles are those ssh tries where the config names none.
+var defaultIdentityFiles = []string{"~/.ssh/id_rsa", "~/.ssh/id_ecdsa", "~/.ssh/id_ecdsa_sk", "~/.ssh/id_ed25519", "~/.ssh/id_ed25519_sk"}
 
 // Options are how a host is reached, beyond what its Endpoint says. A nil one has the defaults throughout.
 type Options struct {
@@ -103,10 +106,15 @@ func Dial(ctx context.Context, endpoint *Endpoint, options *Options) (*Client, e
 	// The file may hold another of the host's keys than the one it offered first: it is asked for those the file holds, as
 	// ssh asks.
 	if keyError, ok := errors.AsType[*knownhosts.KeyError](err); ok && len(keyError.Want) > 0 {
+		unknown := err
 		for _, known := range keyError.Want {
 			config.HostKeyAlgorithms = append(config.HostKeyAlgorithms, algorithmsOf(known.Key.Type())...)
 		}
 		connected, err = handshake(ctx, endpoint.Address, options, config)
+		// It has none of them: that its key is another is the error.
+		if _, none := errors.AsType[*ssh.AlgorithmNegotiationError](err); none {
+			err = unknown
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -117,6 +125,16 @@ func Dial(ctx context.Context, endpoint *Endpoint, options *Options) (*Client, e
 		client.background.Go(func() { client.keepAlive(endpoint.AliveInterval, max(endpoint.AliveCount, 1)) })
 	}
 	return client, nil
+}
+
+// isClosed reports whether Close has been called.
+func (c *Client) isClosed() bool {
+	select {
+	case <-c.closed:
+		return true
+	default:
+		return false
+	}
 }
 
 // Close ends the connection, and with it those made through it.
@@ -193,6 +211,11 @@ func handshake(ctx context.Context, address string, options *Options, config *ss
 		_ = established.Close()
 		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("connection set deadline: %w", err), address)
 	}
+	if !stop() {
+		// The context ended as the handshake did, and the connection is being closed.
+		_ = established.Close()
+		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("ssh new client conn: %w", ctx.Err()), address)
+	}
 	return ssh.NewClient(established, channels, requests), nil
 }
 
@@ -215,39 +238,50 @@ func dialAgent(ctx context.Context, socket string) (net.Conn, error) {
 	if err != nil {
 		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: net dial: %w", ErrAgent, err), socket)
 	}
-	// One that hangs fails, rather than whatever waits for it.
-	if err := connection.SetDeadline(time.Now().Add(connectTimeout + handshakeTimeout)); err != nil {
+	// One that hangs fails, rather than whatever waits for it. It may be needed for a second handshake.
+	if err := connection.SetDeadline(time.Now().Add(2 * (connectTimeout + handshakeTimeout))); err != nil {
 		_ = connection.Close()
 		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("connection set deadline: %w", err), socket)
 	}
 	return connection, nil
 }
 
-// agentSigners are the agent's keys, of those the endpoint allows.
+// agentSigners are the agent's keys, of those the endpoint allows: first those it names, in its order, as a host admits
+// only a few tries.
 func agentSigners(connection net.Conn, endpoint *Endpoint) ([]ssh.Signer, error) {
 	held, err := agent.NewClient(connection).Signers()
 	if err != nil {
 		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: agent signers: %w", ErrAgent, err))
 	}
-	allowed := func(ssh.PublicKey) bool { return true }
-	if endpoint.IdentitiesOnly && len(endpoint.IdentityFiles) > 0 {
-		identities := publicKeys(endpoint.IdentityFiles)
-		allowed = func(key ssh.PublicKey) bool { return slices.Contains(identities, string(key.Marshal())) }
+	files := endpoint.IdentityFiles
+	if len(files) == 0 {
+		files = defaultIdentityFiles
 	}
-	var signers []ssh.Signer
-	for _, signer := range held {
-		if allowed(signer.PublicKey()) {
-			signers = append(signers, &agentSigner{Signer: signer})
+	named := publicKeys(files)
+	var signers, others []ssh.Signer
+	for _, key := range named {
+		for _, signer := range held {
+			if string(signer.PublicKey().Marshal()) == key {
+				signers = append(signers, &agentSigner{Signer: signer})
+			}
 		}
 	}
+	for _, signer := range held {
+		if !slices.Contains(named, string(signer.PublicKey().Marshal())) {
+			others = append(others, &agentSigner{Signer: signer})
+		}
+	}
+	if !endpoint.IdentitiesOnly {
+		signers = append(signers, others...)
+	}
 	if len(signers) == 0 {
-		return nil, altshiftErrors.NewWithTrace(ErrNoIdentity, endpoint.IdentityFiles)
+		return nil, altshiftErrors.NewWithTrace(ErrNoIdentity, files)
 	}
 	return signers, nil
 }
 
-// publicKeys are the keys that files name, marshalled. A file is a public key itself, or a private one with its public
-// half beside it, and one that is neither names none, as to ssh.
+// publicKeys are the keys that files name, marshalled, each once. A file is a private key with its public half beside it,
+// or a public one itself, and one that is neither names none, as to ssh.
 func publicKeys(files []string) []string {
 	var keys []string
 	for _, file := range files {
@@ -258,15 +292,20 @@ func publicKeys(files []string) []string {
 			}
 			file = home + "/" + rest
 		}
-		for _, path := range []string{file, file + ".pub"} {
+		// The public half first, so that a private key that has one is not opened.
+		for _, path := range []string{file + ".pub", file} {
 			data, err := os.ReadFile(path) //nolint:gosec // The files the user's config names.
 			if err != nil {
 				continue
 			}
-			if key, _, _, _, err := ssh.ParseAuthorizedKey(data); err == nil {
-				keys = append(keys, string(key.Marshal()))
-				break
+			key, _, _, _, err := ssh.ParseAuthorizedKey(data)
+			if err != nil {
+				continue
 			}
+			if marshalled := string(key.Marshal()); !slices.Contains(keys, marshalled) {
+				keys = append(keys, marshalled)
+			}
+			break
 		}
 	}
 	return keys

@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -39,6 +40,8 @@ type server struct {
 	private any
 	// silent servers never answer a question whether they are there.
 	silent bool
+	// hangsUp servers end the connection when asked to forward one.
+	hangsUp bool
 
 	mutex       sync.Mutex
 	connections []net.Conn
@@ -137,6 +140,9 @@ func (s *server) serve(connection net.Conn, config *ssh.ServerConfig) {
 		}
 	}()
 	for requested := range channels {
+		if s.hangsUp {
+			return
+		}
 		go forward(requested)
 	}
 }
@@ -271,6 +277,10 @@ func TestDialFails(t *testing.T) {
 	_, otherKey := newKey(t)
 	s := newServer(t, false, hostKey)
 	other := newServer(t, false, otherKey)
+	elliptical, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	testCases := []struct {
 		name     string
 		endpoint *Endpoint
@@ -284,6 +294,13 @@ func TestDialFails(t *testing.T) {
 		}},
 		{"a host with another key", s.endpoint, &Options{
 			KnownHosts: writeFile(t, "known_hosts", []byte(knownhosts.Line([]string{knownhosts.Normalize(s.address)}, otherKey.PublicKey()))),
+			Signers:    s.options.Signers,
+		}, func(err error) bool {
+			keyError, ok := errors.AsType[*knownhosts.KeyError](err)
+			return ok && len(keyError.Want) == 1
+		}},
+		{"a host with another kind of key", s.endpoint, &Options{
+			KnownHosts: writeFile(t, "known_hosts", []byte(knownhosts.Line([]string{knownhosts.Normalize(s.address)}, signerOf(t, elliptical).PublicKey()))),
 			Signers:    s.options.Signers,
 		}, func(err error) bool {
 			keyError, ok := errors.AsType[*knownhosts.KeyError](err)
@@ -358,25 +375,35 @@ func TestAgentSigners(t *testing.T) {
 	t.Setenv("HOME", home)
 	first, firstSigner := newKey(t)
 	second, secondSigner := newKey(t)
-	socket := serveAgent(t, false, first, second)
+	third, thirdSigner := newKey(t)
+	socket := serveAgent(t, false, first, second, third)
 	t.Setenv("SSH_AUTH_SOCK", socket)
-	if err := os.WriteFile(filepath.Join(home, "second.pub"), ssh.MarshalAuthorizedKey(secondSigner.PublicKey()), 0o600); err != nil {
+	if err := os.Mkdir(filepath.Join(home, ".ssh"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(home, "second"), []byte("a private key, which is not read"), 0o600); err != nil {
-		t.Fatal(err)
+	for name, data := range map[string][]byte{
+		"second.pub":          ssh.MarshalAuthorizedKey(secondSigner.PublicKey()),
+		"second":              []byte("a private key, which is not one the agent knows"),
+		"third":               ssh.MarshalAuthorizedKey(thirdSigner.PublicKey()),
+		".ssh/id_ed25519.pub": ssh.MarshalAuthorizedKey(thirdSigner.PublicKey()),
+	} {
+		if err := os.WriteFile(filepath.Join(home, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	both := []string{string(firstSigner.PublicKey().Marshal()), string(secondSigner.PublicKey().Marshal())}
+	one, two, three := string(firstSigner.PublicKey().Marshal()), string(secondSigner.PublicKey().Marshal()), string(thirdSigner.PublicKey().Marshal())
 	testCases := []struct {
 		name     string
 		endpoint *Endpoint
 		want     []string
 	}{
-		{"all", &Endpoint{IdentityFiles: []string{"~/second.pub"}}, both},
-		{"the public key named", &Endpoint{IdentityFiles: []string{"~/none", "~/second.pub"}, IdentitiesOnly: true}, both[1:]},
-		{"the private key named", &Endpoint{IdentityFiles: []string{filepath.Join(home, "second")}, IdentitiesOnly: true}, both[1:]},
+		{"all, that named first", &Endpoint{IdentityFiles: []string{"~/second.pub"}}, []string{two, one, three}},
+		{"all, that of ssh's default first", &Endpoint{}, []string{three, one, two}},
+		{"the public key named", &Endpoint{IdentityFiles: []string{"~/none", "~/second.pub"}, IdentitiesOnly: true}, []string{two}},
+		{"the private key named", &Endpoint{IdentityFiles: []string{filepath.Join(home, "second")}, IdentitiesOnly: true}, []string{two}},
+		{"two named, one of them twice", &Endpoint{IdentityFiles: []string{"~/third", "~/second", "~/third"}, IdentitiesOnly: true}, []string{three, two}},
 		{"one the agent does not hold", &Endpoint{IdentityFiles: []string{"~/none"}, IdentitiesOnly: true}, nil},
-		{"only those named, and none is", &Endpoint{IdentitiesOnly: true}, both},
+		{"only those named, and none is", &Endpoint{IdentitiesOnly: true}, []string{three}},
 	}
 	for _, testCase := range testCases { //nolint:paralleltest // The environment is set.
 		t.Run(testCase.name, func(t *testing.T) {
@@ -394,7 +421,7 @@ func TestAgentSigners(t *testing.T) {
 				got = append(got, string(signer.PublicKey().Marshal()))
 			}
 			if !slices.Equal(got, testCase.want) {
-				t.Fatalf("agentSigners() = %d keys, want %d", len(got), len(testCase.want))
+				t.Fatalf("agentSigners() = %q, want %q", got, testCase.want)
 			}
 		})
 	}
@@ -552,17 +579,113 @@ func TestDialer(t *testing.T) {
 	}
 }
 
+// connecting returns a Dialer whose connecting never comes to anything, and a channel that is closed once it is under way.
+func connecting(t *testing.T) (*Dialer, chan struct{}) {
+	t.Helper()
+	_, key := newKey(t)
+	begun := make(chan struct{})
+	return NewDialer(&Endpoint{Address: "192.0.2.1:22"}, &Options{
+		KnownHosts: writeFile(t, "known_hosts", nil),
+		Signers:    []ssh.Signer{key},
+		DialContext: func(ctx context.Context, _ string, _ string) (net.Conn, error) {
+			close(begun)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	}), begun
+}
+
 func TestDialerWaitsNoLongerThanAsked(t *testing.T) {
 	t.Parallel()
-	dialer := NewDialer(&Endpoint{Address: "127.0.0.1:1"}, nil)
-	// Another is connecting.
-	state := <-dialer.held
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-	defer cancel()
-	if _, err := dialer.DialContext(ctx, "tcp", "127.0.0.1:1"); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("DialContext() = %v", err)
+	synctest.Test(t, func(t *testing.T) {
+		dialer, begun := connecting(t)
+		go func() { _, _ = dialer.DialContext(t.Context(), "tcp", "127.0.0.1:1") }()
+		<-begun
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		started := time.Now()
+		if _, err := dialer.DialContext(ctx, "tcp", "127.0.0.1:1"); !errors.Is(err, context.DeadlineExceeded) || time.Since(started) != time.Second {
+			t.Fatalf("DialContext() = %v after %s", err, time.Since(started))
+		}
+		_ = dialer.Close()
+	})
+}
+
+func TestDialerCloseEndsTheConnecting(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		dialer, begun := connecting(t)
+		failed := make(chan error, 2)
+		for range 2 {
+			go func() {
+				_, err := dialer.DialContext(t.Context(), "tcp", "127.0.0.1:1")
+				failed <- err
+			}()
+		}
+		<-begun
+		synctest.Wait()
+		started := time.Now()
+		if err := dialer.Close(); err != nil || time.Since(started) != 0 {
+			t.Fatalf("Close() = %v after %s", err, time.Since(started))
+		}
+		for range 2 {
+			if err := <-failed; !errors.Is(err, ErrDialerClosed) {
+				t.Fatalf("DialContext() = %v", err)
+			}
+		}
+	})
+}
+
+func TestDialerKeepsTheConnectionOverABadAddress(t *testing.T) { //nolint:tparallel // The cases share the connection.
+	t.Parallel()
+	far := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "there") }))
+	t.Cleanup(far.Close)
+	_, hostKey := newKey(t)
+	s := newServer(t, false, hostKey)
+	dialer := NewDialer(s.endpoint, s.options)
+	t.Cleanup(func() { _ = dialer.Close() })
+	client := throughDialer(dialer)
+	testCases := []struct {
+		name, network, address string
+		// asked is that the host is, and refuses.
+		asked bool
+	}{
+		{"no port", "tcp", "localhost", false},
+		{"a port that is no number", "tcp", "localhost:http", false},
+		{"a port out of range", "tcp", "127.0.0.1:99999", false},
+		{"a network ssh does not forward", "udp", "127.0.0.1:53", false},
+		{"a socket that is not forwarded", "unix", "/none", true},
 	}
-	dialer.held <- state
+	for _, testCase := range testCases { //nolint:paralleltest // They share the connection, whose count is what is checked.
+		t.Run(testCase.name, func(t *testing.T) {
+			_, err := dialer.DialContext(t.Context(), testCase.network, testCase.address)
+			if _, asked := errors.AsType[*ssh.OpenChannelError](err); err == nil || asked != testCase.asked {
+				t.Fatalf("DialContext() = %v", err)
+			}
+			if got, err := get(t.Context(), client, far.URL); err != nil || got != "there" || s.count() != 1 {
+				t.Fatalf("afterwards: %q, %v, over ssh connection %d", got, err, s.count())
+			}
+		})
+	}
+}
+
+// TestDialerGivesUp has a host that hangs up on whoever asks for a connection, each time.
+func TestDialerGivesUp(t *testing.T) {
+	t.Parallel()
+	_, hostKey := newKey(t)
+	s := newServer(t, false, hostKey)
+	s.hangsUp = true
+	dialer := NewDialer(s.endpoint, s.options)
+	t.Cleanup(func() { _ = dialer.Close() })
+	if _, err := dialer.DialContext(t.Context(), "tcp", "127.0.0.1:1"); err == nil || s.count() != 1 {
+		t.Fatalf("with a connection of its own: %v, over ssh connection %d", err, s.count())
+	}
+	if _, _, err := dialer.connected(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dialer.DialContext(t.Context(), "tcp", "127.0.0.1:1"); err == nil || s.count() != 3 {
+		t.Fatalf("with one there was: %v, over ssh connection %d", err, s.count())
+	}
 }
 
 func TestDialerPassesOnAFailureToConnect(t *testing.T) {

@@ -2,6 +2,7 @@ package ssh
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -42,6 +43,7 @@ Host MEDIA-OLD
 		{"by a pattern", config, "medea-2", &Endpoint{"192.0.2.7:8022", "keeper", append(common[:1:1], "~/.ssh/other"), true, time.Minute, 5}},
 		{"negated, and the first value kept", config, "media-old", &Endpoint{"media-old:22", "me", common, true, time.Minute, 3}},
 		{"not named", config, "elsewhere", &Endpoint{"elsewhere:22", "me", common, true, time.Minute, 3}},
+		{"in quotes", "Host \"media\" \"backup one\" !\"media-old\"\nPort 2200\n", "media", &Endpoint{"media:2200", "me", nil, false, 0, 3}},
 		{"nothing configured", "", "2001:db8::1", &Endpoint{"[2001:db8::1]:22", "me", nil, false, 0, 3}},
 		{"values that are not numbers", "ServerAliveInterval often\nServerAliveCountMax -1", "a", &Endpoint{"a:22", "me", nil, false, 0, 3}},
 	}
@@ -59,6 +61,24 @@ func TestResolveEndpointRefusesWhatIsNotAConfig(t *testing.T) {
 	t.Parallel()
 	if got, err := ResolveEndpoint(strings.NewReader(strings.Repeat("x", 1<<20)), "a"); err == nil {
 		t.Fatalf("ResolveEndpoint() = %+v", got)
+	}
+}
+
+func TestResolveEndpointRefusesNoAlias(t *testing.T) {
+	t.Parallel()
+	if got, err := ResolveEndpoint(strings.NewReader("Host *\nPort 2200\n"), ""); err == nil {
+		t.Fatalf("ResolveEndpoint() = %+v", got)
+	}
+}
+
+func TestResolveEndpointWithoutAUserInTheEnvironment(t *testing.T) {
+	current, err := user.Current()
+	if err != nil {
+		t.Skip(err)
+	}
+	t.Setenv("USER", "")
+	if got, err := ResolveEndpoint(strings.NewReader(""), "a"); err != nil || got.User != current.Username {
+		t.Fatalf("ResolveEndpoint() = %+v, %v", got, err)
 	}
 }
 

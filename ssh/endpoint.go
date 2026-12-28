@@ -9,12 +9,14 @@ import (
 	"io/fs"
 	"net"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
+	"github.com/altshiftab/utils_go/pkg/errors/types/empty_error"
 )
 
 const (
@@ -28,7 +30,8 @@ type Endpoint struct {
 	// Address is a host and a port.
 	Address string
 	User    string
-	// IdentityFiles name the keys to sign with. With IdentitiesOnly, the agent's others are not offered.
+	// IdentityFiles name the keys to offer first, those ssh has by default where there are none. With IdentitiesOnly, the
+	// agent's others are not offered.
 	IdentityFiles  []string
 	IdentitiesOnly bool
 	// AliveInterval is how often the host is asked whether it is still there, and never where it is zero. The connection
@@ -58,8 +61,11 @@ func LoadEndpoint(alias string) (*Endpoint, error) {
 // and ServerAliveCountMax each take the first value a matching Host block gives, and IdentityFile takes all of them.
 //
 // A block matches when one of its patterns does and none of those negated with !. Match blocks are passed over, Include is
-// not followed, and no % token is expanded.
+// not followed, and no % token is expanded. Nor is anything else read, such as ProxyJump, HostKeyAlias or IdentityAgent.
 func ResolveEndpoint(config io.Reader, alias string) (*Endpoint, error) {
+	if alias == "" {
+		return nil, altshiftErrors.NewWithTrace(empty_error.New("alias"))
+	}
 	values := make(map[string]string)
 	var identityFiles []string
 	// What comes before the first Host is for every host.
@@ -94,7 +100,7 @@ func ResolveEndpoint(config io.Reader, alias string) (*Endpoint, error) {
 
 	endpoint := &Endpoint{
 		Address:        net.JoinHostPort(cmp.Or(values["hostname"], alias), cmp.Or(values["port"], defaultPort)),
-		User:           cmp.Or(values["user"], os.Getenv("USER")),
+		User:           cmp.Or(values["user"], userName()),
 		IdentityFiles:  identityFiles,
 		IdentitiesOnly: strings.EqualFold(values["identitiesonly"], "yes"),
 		AliveCount:     defaultAliveCount,
@@ -106,6 +112,18 @@ func ResolveEndpoint(config io.Reader, alias string) (*Endpoint, error) {
 		endpoint.AliveCount = count
 	}
 	return endpoint, nil
+}
+
+// userName is that of the user running this, or empty if there is no telling.
+func userName() string {
+	if name := os.Getenv("USER"); name != "" {
+		return name
+	}
+	current, err := user.Current()
+	if err != nil || current == nil {
+		return ""
+	}
+	return current.Username
 }
 
 // inSshDirectory is the path of a file in the user's ~/.ssh.
@@ -143,7 +161,7 @@ func hostMatches(patterns string, alias string) bool {
 	alias = strings.ToLower(alias)
 	matched := false
 	for pattern := range strings.FieldsSeq(strings.ToLower(patterns)) {
-		pattern, negated := strings.CutPrefix(pattern, "!")
+		pattern, negated := strings.CutPrefix(strings.ReplaceAll(pattern, `"`, ""), "!")
 		if !wildcardMatch(pattern, alias) {
 			continue
 		}
