@@ -200,7 +200,7 @@ func TestReadListsRefuses(t *testing.T) {
 		want   error
 	}{
 		{name: "a row group past the last", column: words, group: 1, want: altshiftErrors.ErrValidationError},
-		{name: "a column that is not repeated", column: "id", want: altshiftErrors.ErrValidationError},
+		{name: "a column that is not repeated", column: "id", want: ErrUnsupported},
 		{name: "lists within lists", column: "grid.list.element.list.element", want: ErrUnsupported},
 		{name: "a column in another file", column: words, change: func(_ *File, chunk *ColumnChunk) { chunk.FilePath = "other.parquet" }, want: ErrUnsupported},
 		{name: "more rows than are allowed", column: words, change: func(file *File, _ *ColumnChunk) { file.MaxRowGroupRows = fixtureListsSmall - 1 }, want: ErrUnsupported},

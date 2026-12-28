@@ -382,23 +382,30 @@ func TestColumnsOf(t *testing.T) {
 		t.Parallel()
 
 		columns, err := columnsOf([]*schemaElement{
-			group("schema", repetitionRequired, 3),
+			group("schema", repetitionRequired, 6),
 			leaf("a", repetitionRequired),
 			group("b", repetitionOptional, 2),
 			leaf("c", repetitionOptional),
 			group("d", repetitionRepeated, 1),
 			leaf("e", repetitionRequired),
 			leaf("f", repetitionOptional),
+			// A column repeated on its own, a list of two levels as older writers have it, and one of three.
+			leaf("g", repetitionRepeated),
+			group("h", repetitionOptional, 1),
+			leaf("array", repetitionRepeated),
+			group("i", repetitionOptional, 1),
+			group("list", repetitionRepeated, 1),
+			leaf("element", repetitionOptional),
 		})
 		if err != nil {
 			t.Fatalf("columns of: %v", err)
 		}
 
-		var got [][3]any
+		var got [][4]any
 		for _, column := range columns {
-			got = append(got, [3]any{column.Name, column.maxDefinition, column.maxRepetition})
+			got = append(got, [4]any{column.Name, column.maxDefinition, column.maxRepetition, column.repeatedDefinition})
 		}
-		if want := [][3]any{{"a", 0, 0}, {"b.c", 2, 0}, {"b.d.e", 2, 1}, {"f", 1, 0}}; !reflect.DeepEqual(got, want) {
+		if want := [][4]any{{"a", 0, 0, 0}, {"b.c", 2, 0, 0}, {"b.d.e", 2, 1, 2}, {"f", 1, 0, 0}, {"g", 1, 1, 1}, {"h.array", 2, 1, 2}, {"i.list.element", 3, 1, 2}}; !reflect.DeepEqual(got, want) {
 			t.Errorf("columns %v, want %v", got, want)
 		}
 	})

@@ -3,13 +3,11 @@ package parquet
 import (
 	"fmt"
 	"math"
-
-	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
 )
 
 // Lists is one repeated column of a row group: a list of values for every row.
 //
-// A list, a map's keys and a map's values are each such a column. The columns of one list, as the members of a list of groups, have the same number of elements in every row, and the n-th of one belongs with the n-th of another.
+// A list, a map's keys and a map's values are each such a column. The columns of one list, as the members of a list of groups, have the same number of elements in every row, and the n-th of one belongs with the n-th of another. Each is read on its own, so a file that is damaged or made to do harm may break that: compare their Offsets before the elements of one are looked up by those of another.
 type Lists struct {
 	// Offsets tells where among Values each row's elements are: row n has those from Offsets[n] up to, and not including, Offsets[n+1]. It has one more than there are rows.
 	Offsets []int
@@ -35,7 +33,8 @@ func (f *File) ReadLists(rowGroup int, column int) (*Lists, error) {
 	}
 
 	if described.maxRepetition == 0 {
-		return nil, fmt.Errorf("%w: column %q is not repeated, and is read with ReadColumn", altshiftErrors.ErrValidationError, described.Name)
+		// What a column is, is the file's to say, so it is told as ReadColumn tells of one that is repeated.
+		return nil, fmt.Errorf("%w: column %q is not repeated, and is read with ReadColumn", ErrUnsupported, described.Name)
 	}
 	if described.maxRepetition > 1 {
 		return nil, fmt.Errorf("%w: column %q has lists within lists", ErrUnsupported, described.Name)
@@ -46,7 +45,7 @@ func (f *File) ReadLists(rowGroup int, column int) (*Lists, error) {
 	}
 	// A few bytes can stand for any number of elements too.
 	if chunk.NumValues > f.MaxRowGroupRows || chunk.NumValues > math.MaxInt32 {
-		return nil, fmt.Errorf("%w: a column of %d values, where %d are allowed", ErrUnsupported, chunk.NumValues, min(f.MaxRowGroupRows, math.MaxInt32))
+		return nil, fmt.Errorf("%w: a column of %d values, where MaxRowGroupRows allows %d", ErrUnsupported, chunk.NumValues, min(f.MaxRowGroupRows, math.MaxInt32))
 	}
 
 	reader := &chunkReader{column: described, chunk: chunk, total: int(chunk.NumValues), maxRows: f.MaxRowGroupRows, maxPageSize: f.MaxPageSize}
