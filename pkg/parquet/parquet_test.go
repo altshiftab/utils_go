@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -486,11 +487,54 @@ func TestReadColumnRefuses(t *testing.T) {
 	}
 }
 
+// readWhole reads a column that may be damaged, repeated or not: it must be refused, or have something for every row and hang together.
+func readWhole(t *testing.T, file *File, group int, column int, what string) {
+	t.Helper()
+
+	rows := file.RowGroups[group].NumRows
+
+	if file.Columns[column].Repeated {
+		lists, err := file.ReadLists(group, column)
+		if err != nil {
+			return
+		}
+		if int64(lists.Len()) != rows || (lists.Null != nil && len(lists.Null) != lists.Len()) {
+			t.Fatalf("%s: %d lists and %d nulls for %d rows", what, lists.Len(), len(lists.Null), rows)
+		}
+		if lists.Offsets[0] != 0 || lists.Offsets[lists.Len()] != lists.Values.Len() || !slices.IsSorted(lists.Offsets) {
+			t.Fatalf("%s: offsets %v into %d values", what, lists.Offsets, lists.Values.Len())
+		}
+		if lists.Values.Null != nil && len(lists.Values.Null) != lists.Values.Len() {
+			t.Fatalf("%s: %d values and %d nulls", what, lists.Values.Len(), len(lists.Values.Null))
+		}
+		return
+	}
+
+	values, err := file.ReadColumn(group, column)
+	if err != nil {
+		return
+	}
+	if int64(values.Len()) != rows || (values.Null != nil && len(values.Null) != values.Len()) {
+		t.Fatalf("%s: %d values and %d nulls for %d rows", what, values.Len(), len(values.Null), rows)
+	}
+}
+
 // TestADamagedFileIsRefusedOrRead changes every byte of a file in turn, and of its metadata to several values: whatever comes of it, reading must end, and with an error or with as many values as rows.
 func TestADamagedFileIsRefusedOrRead(t *testing.T) {
 	t.Parallel()
 
-	whole := fixture(t, "arrow_small.parquet")
+	for _, name := range []string{"arrow_small.parquet", "arrow_lists_small.parquet"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			damage(t, fixture(t, name))
+		})
+	}
+}
+
+func damage(t *testing.T, whole []byte) {
+	t.Helper()
+
 	footer := int(binary.LittleEndian.Uint32(whole[len(whole)-8:]))
 
 	read := func(t *testing.T, data []byte, what string) {
@@ -505,13 +549,7 @@ func TestADamagedFileIsRefusedOrRead(t *testing.T) {
 
 		for group := range file.RowGroups {
 			for column := range file.Columns {
-				values, err := file.ReadColumn(group, column)
-				if err != nil {
-					continue
-				}
-				if int64(values.Len()) != file.RowGroups[group].NumRows || (values.Null != nil && len(values.Null) != values.Len()) {
-					t.Fatalf("%s: %d values and %d nulls for %d rows", what, values.Len(), len(values.Null), file.RowGroups[group].NumRows)
-				}
+				readWhole(t, file, group, column, what)
 			}
 		}
 	}

@@ -266,7 +266,7 @@ func TestPagesMadeByHand(t *testing.T) {
 			reader := &chunkReader{
 				column:      testCase.column,
 				chunk:       &ColumnChunk{Codec: testCase.codec},
-				rows:        testCase.rows,
+				total:       testCase.rows,
 				maxRows:     testCase.maxRows,
 				maxPageSize: maxPageSize,
 			}
@@ -395,7 +395,7 @@ func TestErrorsAreAFilesFault(t *testing.T) {
 func fuzzSeeds(f *testing.F) {
 	f.Helper()
 
-	for _, name := range []string{"arrow_small.parquet", "arrow_empty.parquet", "arrow_delta.parquet", "arrow_zstd.parquet"} {
+	for _, name := range []string{"arrow_small.parquet", "arrow_empty.parquet", "arrow_delta.parquet", "arrow_zstd.parquet", "arrow_lists_small.parquet"} {
 		data, err := os.ReadFile(filepath.Join("testdata", name))
 		if err != nil {
 			f.Fatalf("read file: %v", err)
@@ -420,13 +420,7 @@ func FuzzRead(f *testing.F) {
 
 		for group := range min(len(file.RowGroups), 4) {
 			for column := range min(len(file.Columns), 32) {
-				values, err := file.ReadColumn(group, column)
-				if err != nil {
-					continue
-				}
-				if int64(values.Len()) != file.RowGroups[group].NumRows || (values.Null != nil && len(values.Null) != values.Len()) {
-					t.Fatalf("%d values and %d nulls for %d rows", values.Len(), len(values.Null), file.RowGroups[group].NumRows)
-				}
+				readWhole(t, file, group, column, "the file")
 			}
 		}
 	})

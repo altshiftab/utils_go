@@ -1,11 +1,12 @@
-// Package parquet reads Apache Parquet files: the metadata of any file, and the values of the columns that are not repeated.
+// Package parquet reads Apache Parquet files: the metadata of any file, and the values of its columns, those of lists and maps included.
 //
 // It reads what the common writers produce by default and says so where a file goes beyond that, with an error that is ErrUnsupported and names what was met:
 //
 //   - Data pages of both versions, their values plain or by dictionary, with the dictionary falling back to plain within a column where the writer did so, and booleans as runs. The delta encodings and the split byte streams are not read.
 //   - Pages uncompressed, or compressed with Snappy or gzip.
 //   - Every physical type. A value is given as it is stored, and the column's converted and logical types say how the writer meant it read: a timestamp is an int64, a decimal the bytes or the number that holds it.
-//   - Columns that are required or optional, at any depth of optional groups. A value under a group that is absent is null. A repeated column (a list, a map) is described by the metadata and refused by ReadColumn.
+//   - Columns that are required or optional, at any depth of optional groups. A value under a group that is absent is null.
+//   - Repeated columns, as a list or a map has, with ReadLists: each row's elements, with no list, an empty one and one of nulls told apart. Lists within lists are described by the metadata and not read.
 //
 // A file is not trusted. One that is damaged, or made to do harm, is refused with an error that is ErrMalformed; what a file may make the reader hold is bounded by File.MaxRowGroupRows and File.MaxPageSize, and by the metadata, of which some dozens of times its size is held. Files of parquet-mr before 1.3, which miscount the size of a column that has a dictionary, are refused as cut short.
 //
@@ -206,7 +207,7 @@ type Column struct {
 	TypeLength int
 	// Optional says a row may have no value: the column, or a group above it, is optional.
 	Optional bool
-	// Repeated says a row may have several values, which ReadColumn does not read.
+	// Repeated says a row may have several values, which ReadLists reads and ReadColumn does not.
 	Repeated      bool
 	ConvertedType ConvertedType
 	// Logical is nil where the writer gave none.
@@ -217,6 +218,8 @@ type Column struct {
 
 	maxDefinition int
 	maxRepetition int
+	// repeatedDefinition is the definition level from which a repeated column has an element, null or not.
+	repeatedDefinition int
 }
 
 // ColumnChunk is one column's part of a row group.
@@ -232,7 +235,7 @@ type ColumnChunk struct {
 	DataPageOffset   int64
 	// DictionaryPageOffset is zero where the writer told of none.
 	DictionaryPageOffset int64
-	// FilePath is set where the chunk is kept in another file, which ReadColumn does not follow.
+	// FilePath is set where the chunk is kept in another file, which is not followed.
 	FilePath string
 }
 
@@ -263,7 +266,7 @@ type File struct {
 	KeyValues map[string]string
 	Columns   []*Column
 	RowGroups []*RowGroup
-	// MaxRowGroupRows refuses a row group of more rows, and a dictionary of more values. Open sets it to DefaultMaxRowGroupRows.
+	// MaxRowGroupRows refuses a row group of more rows, and a repeated column or a dictionary of more values. Open sets it to DefaultMaxRowGroupRows.
 	MaxRowGroupRows int64
 	// MaxPageSize refuses a page that decompresses to more bytes. Open sets it to DefaultMaxPageSize.
 	MaxPageSize int64

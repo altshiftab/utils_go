@@ -263,8 +263,8 @@ func columnsOf(elements []*schemaElement) ([]*Column, error) {
 	var columns []*Column
 	position := 1
 
-	var walk func(children int, path []string, definition int, repetition int, depth int) error
-	walk = func(children int, path []string, definition int, repetition int, depth int) error {
+	var walk func(children int, path []string, definition int, repetition int, repeated int, depth int) error
+	walk = func(children int, path []string, definition int, repetition int, repeated int, depth int) error {
 		if depth > maxSchemaDepth {
 			return fmt.Errorf("%w: a schema nested more than %d deep", ErrMalformed, maxSchemaDepth)
 		}
@@ -279,16 +279,18 @@ func columnsOf(elements []*schemaElement) ([]*Column, error) {
 			elementPath := append(path[:len(path):len(path)], element.name)
 			elementDefinition := definition
 			elementRepetition := repetition
+			elementRepeated := repeated
 			switch element.repetition {
 			case repetitionOptional:
 				elementDefinition++
 			case repetitionRepeated:
 				elementDefinition++
 				elementRepetition++
+				elementRepeated = elementDefinition
 			}
 
 			if !element.hasType {
-				if err := walk(element.children, elementPath, elementDefinition, elementRepetition, depth+1); err != nil {
+				if err := walk(element.children, elementPath, elementDefinition, elementRepetition, elementRepeated, depth+1); err != nil {
 					return err
 				}
 				continue
@@ -302,18 +304,19 @@ func columnsOf(elements []*schemaElement) ([]*Column, error) {
 			}
 
 			columns = append(columns, &Column{
-				Name:          joinPath(elementPath),
-				Path:          elementPath,
-				Type:          element.physical,
-				TypeLength:    element.typeLength,
-				Optional:      elementDefinition > 0,
-				Repeated:      elementRepetition > 0,
-				ConvertedType: element.convertedType,
-				Logical:       element.logical,
-				Scale:         element.scale,
-				Precision:     element.precision,
-				maxDefinition: elementDefinition,
-				maxRepetition: elementRepetition,
+				Name:               joinPath(elementPath),
+				Path:               elementPath,
+				Type:               element.physical,
+				TypeLength:         element.typeLength,
+				Optional:           elementDefinition > 0,
+				Repeated:           elementRepetition > 0,
+				ConvertedType:      element.convertedType,
+				Logical:            element.logical,
+				Scale:              element.scale,
+				Precision:          element.precision,
+				maxDefinition:      elementDefinition,
+				maxRepetition:      elementRepetition,
+				repeatedDefinition: elementRepeated,
 			})
 		}
 
@@ -324,7 +327,7 @@ func columnsOf(elements []*schemaElement) ([]*Column, error) {
 	if root.hasType {
 		return nil, fmt.Errorf("%w: the schema's root is a column", ErrMalformed)
 	}
-	if err := walk(root.children, nil, 0, 0, 0); err != nil {
+	if err := walk(root.children, nil, 0, 0, 0, 0); err != nil {
 		return nil, err
 	}
 	if position != len(elements) {
@@ -490,10 +493,11 @@ type pageHeader struct {
 	kind             int
 	uncompressedSize int
 	compressedSize   int
-	// values, encoding and definitionEncoding are those of a data page or a dictionary page.
+	// values and the encodings are those of a data page or a dictionary page.
 	values             int
 	encoding           Encoding
 	definitionEncoding Encoding
+	repetitionEncoding Encoding
 	described          bool
 	// The rest is a data page's of the second version, whose levels are written apart from its values and never compressed.
 	definitionLength int
@@ -521,6 +525,10 @@ func decodePageHeader(data []byte) (*pageHeader, int, error) {
 			case id == 3 && !dictionary:
 				encoding, err := reader.int32(kind)
 				header.definitionEncoding = Encoding(encoding)
+				return true, err
+			case id == 4 && !dictionary:
+				encoding, err := reader.int32(kind)
+				header.repetitionEncoding = Encoding(encoding)
 				return true, err
 			}
 			return false, nil

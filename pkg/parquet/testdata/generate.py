@@ -88,8 +88,64 @@ nested = pyarrow.table(
 )
 write("arrow_nested.parquet", data=nested, compression="snappy")
 
+
+
+def words(n):
+    """No list, an empty one, and lists with a null among their elements."""
+    return None if nothing_at(5, n) else [None if nothing_at(4, n + i) else f"w{n}-{i}" for i in range(n % 4)]
+
+
+def entries(n):
+    """A list of groups, of which one may be absent and one may have an absent member."""
+    if nothing_at(7, n):
+        return None
+    return [None if nothing_at(6, n + i) else {"key": f"k{i}", "count": None if nothing_at(3, n + i) else n + i} for i in range(n % 5)]
+
+
+def lists(rows):
+    numbers = range(rows)
+    return pyarrow.table(
+        {
+            "id": pyarrow.array(list(numbers), pyarrow.int64()),
+            "words": pyarrow.array([words(n) for n in numbers], pyarrow.list_(pyarrow.string())),
+            "numbers": pyarrow.array([list(range(n, n + n % 3)) for n in numbers], pyarrow.list_(pyarrow.field("element", pyarrow.int32(), nullable=False))),
+            "entries": pyarrow.array([entries(n) for n in numbers], pyarrow.list_(pyarrow.struct([("key", pyarrow.string()), ("count", pyarrow.int64())]))),
+            "pairs": pyarrow.array(
+                [None if nothing_at(6, n) else [(f"p{i}", None if nothing_at(4, n + i) else i) for i in range(n % 3)] for n in numbers],
+                pyarrow.map_(pyarrow.string(), pyarrow.int32()),
+            ),
+            # A list in a group: absent with the group, and absent on its own.
+            "outer": pyarrow.array([None if nothing_at(4, n) else {"words": words(n)} for n in numbers], pyarrow.struct([("words", pyarrow.list_(pyarrow.string()))])),
+            "none": pyarrow.array([None] * rows, pyarrow.list_(pyarrow.string())),
+            # Lists within lists, which are not read.
+            "grid": pyarrow.array([[[n]] for n in numbers], pyarrow.list_(pyarrow.list_(pyarrow.int32()))),
+        },
+        schema=pyarrow.schema(
+            [
+                pyarrow.field("id", pyarrow.int64()),
+                pyarrow.field("words", pyarrow.list_(pyarrow.string())),
+                pyarrow.field("numbers", pyarrow.list_(pyarrow.field("element", pyarrow.int32(), nullable=False)), nullable=False),
+                pyarrow.field("entries", pyarrow.list_(pyarrow.struct([("key", pyarrow.string()), ("count", pyarrow.int64())]))),
+                pyarrow.field("pairs", pyarrow.map_(pyarrow.string(), pyarrow.int32())),
+                pyarrow.field("outer", pyarrow.struct([("words", pyarrow.list_(pyarrow.string()))])),
+                pyarrow.field("none", pyarrow.list_(pyarrow.string())),
+                pyarrow.field("grid", pyarrow.list_(pyarrow.list_(pyarrow.int32()))),
+            ]
+        ),
+    )
+
+
+write("arrow_lists.parquet", data=lists(ROWS), compression="snappy", data_page_size=1024, write_batch_size=50)
+write("arrow_lists_plain.parquet", data=lists(ROWS), compression="none", use_dictionary=False)
+write("arrow_lists_pages_v2.parquet", data=lists(ROWS), compression="snappy", data_page_version="2.0", data_page_size=1024, write_batch_size=50)
+write("arrow_lists_empty.parquet", data=lists(0), compression="snappy")
+# As arrow_small.parquet, for a test to damage.
+write("arrow_lists_small.parquet", data=lists(30), compression="snappy")
+
 # The same rows from another writer.
 connection = duckdb.connect()
+connection.register("lists_fixture", lists(ROWS))
+connection.execute(f"COPY (SELECT * FROM lists_fixture ORDER BY id) TO '{HERE / 'duckdb_lists.parquet'}' (FORMAT parquet, COMPRESSION snappy, ROW_GROUP_SIZE 1024)")
 connection.register("fixture", table().drop_columns(["fixed"]))
 for name, codec in (("duckdb_snappy.parquet", "snappy"), ("duckdb_plain.parquet", "uncompressed")):
     connection.execute(

@@ -13,7 +13,7 @@ import (
 	"github.com/altshiftab/utils_go/pkg/snappy"
 )
 
-// Values is one column of a row group. The slice of the column's type has an element for every row, and the others are nil.
+// Values is one column of a row group. The slice of the column's type has an element for every row, and the others are nil. In Lists it has one for every element of the rows' lists, and what is said here of rows is said of those.
 type Values struct {
 	Type Type
 	// Null marks the rows that have no value, whose element is zero. It is nil where every row has one.
@@ -36,49 +36,64 @@ func (v *Values) Len() int {
 	return max(len(v.Booleans), len(v.Int32s), len(v.Int64s), len(v.Int96s), len(v.Floats), len(v.Doubles), len(v.ByteArrays))
 }
 
-// ReadColumn reads the values a column has in a row group, both by their index: the column's in File.Columns, which Lookup finds by name.
+// ReadColumn reads the values a column has in a row group, both by their index: the column's in File.Columns, which Lookup finds by name. A repeated column is read with ReadLists.
 func (f *File) ReadColumn(rowGroup int, column int) (*Values, error) {
-	if rowGroup < 0 || rowGroup >= len(f.RowGroups) {
-		return nil, fmt.Errorf("%w: row group %d of %d", altshiftErrors.ErrValidationError, rowGroup, len(f.RowGroups))
+	group, described, chunk, err := f.chunk(rowGroup, column)
+	if err != nil {
+		return nil, err
 	}
-	if column < 0 || column >= len(f.Columns) {
-		return nil, fmt.Errorf("%w: column %d of %d", altshiftErrors.ErrValidationError, column, len(f.Columns))
-	}
-
-	group := f.RowGroups[rowGroup]
-	described := f.Columns[column]
-	chunk := group.Chunks[column]
 
 	if described.maxRepetition > 0 {
-		return nil, fmt.Errorf("%w: column %q is repeated", ErrUnsupported, described.Name)
-	}
-	if chunk.FilePath != "" {
-		return nil, fmt.Errorf("%w: column %q is kept in another file, %q", ErrUnsupported, described.Name, chunk.FilePath)
-	}
-	if group.NumRows > f.MaxRowGroupRows || group.NumRows > math.MaxInt32 {
-		return nil, fmt.Errorf("%w: a row group of %d rows, where %d are allowed", ErrUnsupported, group.NumRows, min(f.MaxRowGroupRows, math.MaxInt32))
+		return nil, fmt.Errorf("%w: column %q is repeated, and is read with ReadLists", ErrUnsupported, described.Name)
 	}
 	// A column that is not repeated has a value, or a null, for every row.
 	if chunk.NumValues != group.NumRows {
 		return nil, fmt.Errorf("%w: column %q has %d values in a row group of %d rows", ErrMalformed, described.Name, chunk.NumValues, group.NumRows)
 	}
 
-	if group.NumRows == 0 {
+	reader := &chunkReader{column: described, chunk: chunk, total: int(group.NumRows), maxRows: f.MaxRowGroupRows, maxPageSize: f.MaxPageSize}
+	values, err := f.read(reader)
+	if err != nil {
+		return nil, fmt.Errorf("row group %d, column %q: %w", rowGroup, described.Name, err)
+	}
+
+	return values, nil
+}
+
+// chunk finds a column's part of a row group, and refuses what is not read whatever the column holds.
+func (f *File) chunk(rowGroup int, column int) (*RowGroup, *Column, *ColumnChunk, error) {
+	if rowGroup < 0 || rowGroup >= len(f.RowGroups) {
+		return nil, nil, nil, fmt.Errorf("%w: row group %d of %d", altshiftErrors.ErrValidationError, rowGroup, len(f.RowGroups))
+	}
+	if column < 0 || column >= len(f.Columns) {
+		return nil, nil, nil, fmt.Errorf("%w: column %d of %d", altshiftErrors.ErrValidationError, column, len(f.Columns))
+	}
+
+	group := f.RowGroups[rowGroup]
+	described := f.Columns[column]
+	chunk := group.Chunks[column]
+
+	if chunk.FilePath != "" {
+		return nil, nil, nil, fmt.Errorf("%w: column %q is kept in another file, %q", ErrUnsupported, described.Name, chunk.FilePath)
+	}
+	if group.NumRows > f.MaxRowGroupRows || group.NumRows > math.MaxInt32 {
+		return nil, nil, nil, fmt.Errorf("%w: a row group of %d rows, where %d are allowed", ErrUnsupported, group.NumRows, min(f.MaxRowGroupRows, math.MaxInt32))
+	}
+
+	return group, described, chunk, nil
+}
+
+// read fetches the bytes of the reader's chunk, and has it read them.
+func (f *File) read(reader *chunkReader) (*Values, error) {
+	if reader.total == 0 {
 		// Nothing to read, and a writer may say nothing of where it is.
-		values := &Values{Type: described.Type}
-		store, err := newStore(described)
-		if err != nil {
-			return nil, err
-		}
-		store.finish(values)
-		return values, nil
+		return reader.read(nil)
 	}
 
-	offset, length := chunk.Range()
+	offset, length := reader.chunk.Range()
 	if offset < int64(len(magic)) || length < 0 || offset > f.size || length > f.size-offset {
-		return nil, fmt.Errorf("%w: column %q is at %d for %d bytes in a file of %d", ErrMalformed, described.Name, offset, length, f.size)
+		return nil, fmt.Errorf("%w: at %d for %d bytes in a file of %d", ErrMalformed, offset, length, f.size)
 	}
-
 	if length > math.MaxInt {
 		return nil, fmt.Errorf("%w: a column of %d bytes, more than can be held at once here", ErrUnsupported, length)
 	}
@@ -88,19 +103,14 @@ func (f *File) ReadColumn(rowGroup int, column int) (*Values, error) {
 		return nil, err
 	}
 
-	reader := &chunkReader{column: described, chunk: chunk, rows: int(group.NumRows), maxRows: f.MaxRowGroupRows, maxPageSize: f.MaxPageSize}
-	values, err := reader.read(data)
-	if err != nil {
-		return nil, fmt.Errorf("row group %d, column %q: %w", rowGroup, described.Name, err)
-	}
-
-	return values, nil
+	return reader.read(data)
 }
 
 type chunkReader struct {
 	column *Column
 	chunk  *ColumnChunk
-	rows   int
+	// total is how many values the chunk has, with the nulls and, of a repeated column, the rows that have no elements.
+	total int
 	// maxRows is the most values a dictionary may have, and maxPageSize the most bytes a page may decompress to.
 	maxRows     int64
 	maxPageSize int64
@@ -109,6 +119,13 @@ type chunkReader struct {
 	indexes []uint32
 	null    []bool
 	anyNull bool
+
+	// The rest is a repeated column's: where each row's elements start, how many there are so far, and the rows that have no list.
+	repetitions []uint32
+	offsets     []int
+	elements    int
+	nullLists   []bool
+	anyNullList bool
 }
 
 func (c *chunkReader) read(data []byte) (*Values, error) {
@@ -121,9 +138,9 @@ func (c *chunkReader) read(data []byte) (*Values, error) {
 	position := 0
 	dictionary := false
 
-	for read < c.rows {
+	for read < c.total {
 		if position >= len(data) {
-			return nil, fmt.Errorf("%w: the pages end at %d of %d values", ErrMalformed, read, c.rows)
+			return nil, fmt.Errorf("%w: the pages end at %d of %d values", ErrMalformed, read, c.total)
 		}
 
 		header, size, err := decodePageHeader(data[position:])
@@ -172,8 +189,8 @@ func (c *chunkReader) read(data []byte) (*Values, error) {
 			if !header.described {
 				return nil, fmt.Errorf("%w: a data page that does not say what it holds", ErrMalformed)
 			}
-			if header.values > c.rows-read {
-				return nil, fmt.Errorf("%w: a page of %d values where %d are left", ErrMalformed, header.values, c.rows-read)
+			if header.values > c.total-read {
+				return nil, fmt.Errorf("%w: a page of %d values where %d are left", ErrMalformed, header.values, c.total-read)
 			}
 			if header.values == 0 {
 				// Nothing to take from it, so nothing is decompressed for it.
@@ -192,19 +209,21 @@ func (c *chunkReader) read(data []byte) (*Values, error) {
 			if !header.described {
 				return nil, fmt.Errorf("%w: a data page that does not say what it holds", ErrMalformed)
 			}
-			if header.values > c.rows-read {
-				return nil, fmt.Errorf("%w: a page of %d values where %d are left", ErrMalformed, header.values, c.rows-read)
+			if header.values > c.total-read {
+				return nil, fmt.Errorf("%w: a page of %d values where %d are left", ErrMalformed, header.values, c.total-read)
 			}
 
 			if header.values == 0 {
 				continue
 			}
 
-			// The levels come first and as they are: only the values after them are compressed.
-			levels := header.repetitionLength + header.definitionLength
-			if header.repetitionLength != 0 || levels > len(body) || levels > header.uncompressedSize {
+			// The levels come first and as they are: only the values after them are compressed. Each length is held to the page before the two are added, as the sum could wrap on 32 bits.
+			repetition := header.repetitionLength
+			if repetition > len(body) || header.definitionLength > len(body)-repetition || repetition+header.definitionLength > header.uncompressedSize ||
+				(repetition != 0 && c.column.maxRepetition == 0) {
 				return nil, fmt.Errorf("%w: levels of %d and %d bytes in a page of %d", ErrMalformed, header.repetitionLength, header.definitionLength, len(body))
 			}
+			levels := repetition + header.definitionLength
 			codec := c.chunk.Codec
 			if header.uncompressed {
 				codec = Uncompressed
@@ -213,7 +232,7 @@ func (c *chunkReader) read(data []byte) (*Values, error) {
 			if err != nil {
 				return nil, err
 			}
-			if err := c.values(store, header, body[:levels], page); err != nil {
+			if err := c.values(store, header, body[:repetition], body[repetition:levels], page); err != nil {
 				return nil, err
 			}
 			read += header.values
@@ -231,36 +250,55 @@ func (c *chunkReader) read(data []byte) (*Values, error) {
 	return values, nil
 }
 
-// dataPage reads a data page of the first version: the definition levels, their length first, and then the values.
+// dataPage reads a data page of the first version: the levels, repetition before definition and each with its length first, and then the values.
 func (c *chunkReader) dataPage(store store, header *pageHeader, page []byte) error {
-	if c.column.maxDefinition == 0 {
-		return c.values(store, header, nil, page)
+	var repetition, definition []byte
+	var err error
+
+	if c.column.maxRepetition > 0 {
+		if repetition, page, err = cutLevels(page, header.repetitionEncoding, "repetition"); err != nil {
+			return err
+		}
+	}
+	if c.column.maxDefinition > 0 {
+		if definition, page, err = cutLevels(page, header.definitionEncoding, "definition"); err != nil {
+			return err
+		}
 	}
 
-	if header.definitionEncoding != RLE {
-		return fmt.Errorf("%w: definition levels encoded as %s", ErrUnsupported, header.definitionEncoding)
+	return c.values(store, header, repetition, definition, page)
+}
+
+// cutLevels takes the levels a page starts with, and gives what follows them too.
+func cutLevels(page []byte, encoding Encoding, kind string) ([]byte, []byte, error) {
+	if encoding != RLE {
+		return nil, nil, fmt.Errorf("%w: %s levels encoded as %s", ErrUnsupported, kind, encoding)
 	}
 	if len(page) < 4 {
-		return fmt.Errorf("%w: a page without its definition levels", ErrMalformed)
+		return nil, nil, fmt.Errorf("%w: a page without its %s levels", ErrMalformed, kind)
 	}
 	size := binary.LittleEndian.Uint32(page)
 	if uint64(size) > uint64(len(page)-4) { //nolint:gosec // A length is not negative.
-		return fmt.Errorf("%w: definition levels of %d bytes in a page of %d", ErrMalformed, size, len(page))
+		return nil, nil, fmt.Errorf("%w: %s levels of %d bytes in a page of %d", ErrMalformed, kind, size, len(page))
 	}
-
-	return c.values(store, header, page[4:4+size], page[4+size:])
+	return page[4 : 4+size], page[4+size:], nil
 }
 
-// values takes a page's rows from its definition levels, which a column that is always there has none of, and its values.
-func (c *chunkReader) values(store store, header *pageHeader, levels []byte, page []byte) error {
+// values takes a page's values from its levels, which a column that is always there has none of, and what is written after them.
+func (c *chunkReader) values(store store, header *pageHeader, repetition []byte, definition []byte, page []byte) error {
 	present := header.values
 	maxDefinition := uint32(c.column.maxDefinition) //nolint:gosec // A schema nests no deeper than maxSchemaDepth.
 
 	c.levels = c.levels[:0]
 	if maxDefinition > 0 {
 		var err error
-		if c.levels, err = decodeHybrid(c.levels, levels, bits.Len32(maxDefinition), header.values); err != nil {
+		if c.levels, err = decodeHybrid(c.levels, definition, bits.Len32(maxDefinition), header.values); err != nil {
 			return err
+		}
+		if c.column.maxRepetition > 0 {
+			if err := c.lists(repetition, header.values); err != nil {
+				return err
+			}
 		}
 
 		present = 0
@@ -273,7 +311,7 @@ func (c *chunkReader) values(store store, header *pageHeader, levels []byte, pag
 			}
 			c.null = append(c.null, level != maxDefinition)
 		}
-		if present != header.values {
+		if present != len(c.levels) {
 			c.anyNull = true
 		}
 	}
