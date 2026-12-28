@@ -4,13 +4,15 @@
 package snappy
 
 import (
-	"errors"
 	"fmt"
 	"math"
+
+	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
 )
 
+// ErrMalformed is a parse error in the terms the rest of the module goes by.
 var (
-	ErrMalformed = errors.New("malformed data")
+	ErrMalformed = fmt.Errorf("malformed data: %w", altshiftErrors.ErrParseError)
 )
 
 // maxExpansion is more than a block can grow by: its densest element is a copy of 64 bytes told in three.

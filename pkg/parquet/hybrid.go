@@ -65,11 +65,11 @@ func decodeHybrid(destination []uint32, data []byte, width int, count int) ([]ui
 
 		// Groups of eight values. What a writer cut off the last group's padding is not missed.
 		take := remaining
-		if packed := header >> 1; packed < uint64(take+7)/8 {
-			take = int(packed) * 8
+		if packed := header >> 1; packed < (uint64(take)+7)/8 { //nolint:gosec // What remains is not negative.
+			take = int(packed) * 8 //nolint:gosec // Less than what remains, which is an int.
 		}
-		size := (take*width + 7) / 8
-		if len(data)-position < size {
+		// In 64 bits: the bits of many wide values are more than an int of 32 holds.
+		if size := (uint64(take)*uint64(width) + 7) / 8; uint64(len(data)-position) < size { //nolint:gosec // None of them is negative.
 			return nil, fmt.Errorf("%w: packed values are cut short", ErrMalformed)
 		}
 

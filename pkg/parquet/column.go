@@ -55,8 +55,8 @@ func (f *File) ReadColumn(rowGroup int, column int) (*Values, error) {
 	if chunk.FilePath != "" {
 		return nil, fmt.Errorf("%w: column %q is kept in another file, %q", ErrUnsupported, described.Name, chunk.FilePath)
 	}
-	if group.NumRows > f.MaxRowGroupRows {
-		return nil, fmt.Errorf("%w: a row group of %d rows, where %d are allowed", ErrUnsupported, group.NumRows, f.MaxRowGroupRows)
+	if group.NumRows > f.MaxRowGroupRows || group.NumRows > math.MaxInt32 {
+		return nil, fmt.Errorf("%w: a row group of %d rows, where %d are allowed", ErrUnsupported, group.NumRows, min(f.MaxRowGroupRows, math.MaxInt32))
 	}
 	// A column that is not repeated has a value, or a null, for every row.
 	if chunk.NumValues != group.NumRows {
@@ -79,12 +79,16 @@ func (f *File) ReadColumn(rowGroup int, column int) (*Values, error) {
 		return nil, fmt.Errorf("%w: column %q is at %d for %d bytes in a file of %d", ErrMalformed, described.Name, offset, length, f.size)
 	}
 
+	if length > math.MaxInt {
+		return nil, fmt.Errorf("%w: a column of %d bytes, more than can be held at once here", ErrUnsupported, length)
+	}
+
 	data := make([]byte, length)
 	if err := readAt(f.reader, data, offset); err != nil {
 		return nil, err
 	}
 
-	reader := &chunkReader{column: described, chunk: chunk, rows: int(group.NumRows)}
+	reader := &chunkReader{column: described, chunk: chunk, rows: int(group.NumRows), maxRows: f.MaxRowGroupRows, maxPageSize: f.MaxPageSize}
 	values, err := reader.read(data)
 	if err != nil {
 		return nil, fmt.Errorf("row group %d, column %q: %w", rowGroup, described.Name, err)
@@ -97,6 +101,9 @@ type chunkReader struct {
 	column *Column
 	chunk  *ColumnChunk
 	rows   int
+	// maxRows is the most values a dictionary may have, and maxPageSize the most bytes a page may decompress to.
+	maxRows     int64
+	maxPageSize int64
 
 	levels  []uint32
 	indexes []uint32
@@ -131,6 +138,10 @@ func (c *chunkReader) read(data []byte) (*Values, error) {
 		body := data[position : position+header.compressedSize]
 		position += header.compressedSize
 
+		if int64(header.uncompressedSize) > c.maxPageSize {
+			return nil, fmt.Errorf("%w: a page of %d bytes, where %d are allowed", ErrUnsupported, header.uncompressedSize, c.maxPageSize)
+		}
+
 		switch header.kind {
 		case pageDictionary:
 			if dictionary || read != 0 {
@@ -141,6 +152,13 @@ func (c *chunkReader) read(data []byte) (*Values, error) {
 			}
 			if header.encoding != Plain && header.encoding != PlainDictionary {
 				return nil, fmt.Errorf("%w: a dictionary encoded as %s", ErrUnsupported, header.encoding)
+			}
+			if c.column.Type == Boolean {
+				return nil, fmt.Errorf("%w: a dictionary of booleans", ErrUnsupported)
+			}
+			// A dictionary a writer was handed may have values no row of this group uses, so it is held to what rows are: a value takes more here than the byte it may take of its page.
+			if int64(header.values) > c.maxRows {
+				return nil, fmt.Errorf("%w: a dictionary of %d values, where %d are allowed", ErrUnsupported, header.values, c.maxRows)
 			}
 			page, err := decompress(c.chunk.Codec, body, header.uncompressedSize)
 			if err != nil {
@@ -157,6 +175,10 @@ func (c *chunkReader) read(data []byte) (*Values, error) {
 			if header.values > c.rows-read {
 				return nil, fmt.Errorf("%w: a page of %d values where %d are left", ErrMalformed, header.values, c.rows-read)
 			}
+			if header.values == 0 {
+				// Nothing to take from it, so nothing is decompressed for it.
+				continue
+			}
 
 			page, err := decompress(c.chunk.Codec, body, header.uncompressedSize)
 			if err != nil {
@@ -172,6 +194,10 @@ func (c *chunkReader) read(data []byte) (*Values, error) {
 			}
 			if header.values > c.rows-read {
 				return nil, fmt.Errorf("%w: a page of %d values where %d are left", ErrMalformed, header.values, c.rows-read)
+			}
+
+			if header.values == 0 {
+				continue
 			}
 
 			// The levels come first and as they are: only the values after them are compressed.
@@ -304,6 +330,11 @@ func (c *chunkReader) values(store store, header *pageHeader, levels []byte, pag
 }
 
 func decompress(codec Codec, body []byte, size int) ([]byte, error) {
+	if size == 0 && len(body) == 0 {
+		// A page of nulls alone has no values to compress, and a writer may write nothing for them.
+		return nil, nil
+	}
+
 	switch codec {
 	case Uncompressed:
 		if len(body) != size {
@@ -481,7 +512,7 @@ func fixed[T any](width int, value func(data []byte) T) func(destination []T, da
 
 // plainBooleans reads booleans, a bit each and the low bit of a byte first.
 func plainBooleans(destination []bool, data []byte, count int) ([]bool, error) {
-	if count < 0 || (count+7)/8 > len(data) {
+	if count < 0 || (int64(count)+7)/8 > int64(len(data)) {
 		return nil, fmt.Errorf("%w: %d booleans in %d bytes", ErrMalformed, count, len(data))
 	}
 	for index := range count {

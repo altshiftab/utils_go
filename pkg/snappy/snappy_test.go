@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
 )
 
 // TestDecodeBlocksOfAnotherWriter reads what pyarrow compressed: testdata is written by pkg/parquet/testdata/generate.py.
@@ -194,5 +196,36 @@ func TestADamagedBlockIsRefusedOrDecoded(t *testing.T) {
 		if _, err := Decode(nil, whole[:length]); err == nil {
 			t.Fatalf("the first %d bytes decoded", length)
 		}
+	}
+}
+
+// FuzzDecode decodes whatever it is given: it must end, with an error or with as many bytes as the block says.
+func FuzzDecode(f *testing.F) {
+	for _, name := range []string{"text", "noise", "empty"} {
+		block, err := os.ReadFile(filepath.Join("testdata", name+".snappy"))
+		if err != nil {
+			f.Fatalf("read file: %v", err)
+		}
+		f.Add(block)
+	}
+
+	f.Fuzz(func(t *testing.T, block []byte) {
+		block = block[:len(block):len(block)]
+
+		decoded, err := Decode(nil, block)
+		if err != nil {
+			return
+		}
+		if length, err := DecodedLength(block); err != nil || length != len(decoded) {
+			t.Fatalf("%d bytes where the block says %d, %v", len(decoded), length, err)
+		}
+	})
+}
+
+func TestMalformedIsAParseError(t *testing.T) {
+	t.Parallel()
+
+	if !errors.Is(ErrMalformed, altshiftErrors.ErrParseError) {
+		t.Error("malformed data is no parse error")
 	}
 }

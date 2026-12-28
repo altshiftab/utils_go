@@ -12,6 +12,18 @@ const (
 	repetitionRepeated = 2
 )
 
+// The fewest bytes a structure of the metadata is written in: its required fields, each a byte of header and a byte of value at least, and the byte that ends it.
+const (
+	// A name.
+	minSchemaElement = 3
+	// The columns, the size and the number of rows.
+	minRowGroup = 7
+	// The offset in the file and the description, which has a type, a codec, a number of values, two sizes and an offset.
+	minColumnChunk = 16
+	// A key.
+	minKeyValue = 3
+)
+
 // maxSchemaDepth bounds how deep the groups of a schema nest.
 const maxSchemaDepth = 64
 
@@ -41,7 +53,7 @@ func decodeFile(footer []byte) (*File, error) {
 			file.Version = int(version)
 			return true, err
 		case 2:
-			return true, reader.structs(kind, func() error {
+			return true, reader.structs(kind, minSchemaElement, func() error {
 				element, err := decodeSchemaElement(reader)
 				elements = append(elements, element)
 				return err
@@ -51,13 +63,13 @@ func decodeFile(footer []byte) (*File, error) {
 			file.NumRows = rows
 			return true, err
 		case 4:
-			return true, reader.structs(kind, func() error {
+			return true, reader.structs(kind, minRowGroup, func() error {
 				group, err := decodeRowGroup(reader)
 				file.RowGroups = append(file.RowGroups, group)
 				return err
 			})
 		case 5:
-			return true, reader.structs(kind, func() error {
+			return true, reader.structs(kind, minKeyValue, func() error {
 				key, value, err := decodeKeyValue(reader)
 				if err != nil {
 					return err
@@ -344,7 +356,7 @@ func decodeRowGroup(reader *thriftReader) (*RowGroup, error) {
 	err := reader.readStruct(func(id int16, kind byte) (bool, error) {
 		switch id {
 		case 1:
-			return true, reader.structs(kind, func() error {
+			return true, reader.structs(kind, minColumnChunk, func() error {
 				chunk, err := decodeColumnChunk(reader)
 				group.Chunks = append(group.Chunks, chunk)
 				return err

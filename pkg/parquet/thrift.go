@@ -118,6 +118,15 @@ func (r *thriftReader) readStruct(field func(id int16, kind byte) (bool, error))
 
 // skip passes over a value. A boolean is in its field's header, but takes a byte as an element of a list.
 func (r *thriftReader) skip(kind byte, element bool) error {
+	if kind == thriftList || kind == thriftSet || kind == thriftMap {
+		// Lists within lists nest as structures do, a byte a level.
+		if r.depth >= maxThriftDepth {
+			return fmt.Errorf("%w: metadata nested more than %d deep", ErrMalformed, maxThriftDepth)
+		}
+		r.depth++
+		defer func() { r.depth-- }()
+	}
+
 	switch kind {
 	case thriftTrue, thriftFalse:
 		if element {
@@ -259,11 +268,14 @@ func (r *thriftReader) list(kind byte) (byte, int, error) {
 	return header[0] & 0x0f, int(count), nil
 }
 
-// structs reads a list of structures, one call of each per element.
-func (r *thriftReader) structs(kind byte, each func() error) error {
+// structs reads a list of structures, one call of each per element. None of them is written in fewer bytes than the given minimum, so a list that says it has more of them than its bytes allow is refused before anything is made of it: what is kept of a structure is many times what it may take of the file.
+func (r *thriftReader) structs(kind byte, minimum int, each func() error) error {
 	inner, count, err := r.list(kind)
 	if err != nil {
 		return err
+	}
+	if count > r.remaining()/minimum {
+		return fmt.Errorf("%w: a list of %d structures in %d bytes", ErrMalformed, count, r.remaining())
 	}
 	if count != 0 && inner != thriftStruct {
 		return fmt.Errorf("%w: a list of kind %d where structures belong", ErrMalformed, inner)

@@ -314,6 +314,8 @@ func TestThriftRefuses(t *testing.T) {
 		{name: "a kind of value there is none of", data: []byte{0x1e, 0x00}},
 		{name: "a field with no kind", data: []byte{0x10, 0x00}},
 		{name: "structures nested too deep", data: nested},
+		{name: "lists nested too deep", data: slices.Concat([]byte{0x19}, bytes.Repeat([]byte{0x19}, maxThriftDepth), []byte{0x05, 0x00})},
+		{name: "maps nested too deep", data: slices.Concat([]byte{0x1b}, bytes.Repeat([]byte{0x01, 0x5b, 0x00}, maxThriftDepth), []byte{0x00, 0x00})},
 		{name: "a number that never ends", data: append([]byte{0x15}, bytes.Repeat([]byte{0xff}, 11)...)},
 	}
 
@@ -324,6 +326,40 @@ func TestThriftRefuses(t *testing.T) {
 			reader := &thriftReader{data: testCase.data}
 			if err := reader.readStruct(nil); !errors.Is(err, ErrMalformed) {
 				t.Errorf("error %v, want malformed data", err)
+			}
+		})
+	}
+}
+
+func TestAListOfMoreStructuresThanItsBytesAllow(t *testing.T) {
+	t.Parallel()
+
+	// Four structures with nothing in them.
+	data := []byte{0x4c, 0x00, 0x00, 0x00, 0x00}
+
+	testCases := []struct {
+		name    string
+		minimum int
+		calls   int
+		err     error
+	}{
+		{name: "structures that may be a byte", minimum: 1, calls: 4},
+		{name: "structures that are three bytes at least", minimum: 3, err: ErrMalformed},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			reader := &thriftReader{data: data}
+			calls := 0
+
+			err := reader.structs(thriftList, testCase.minimum, func() error {
+				calls++
+				return reader.readStruct(nil)
+			})
+			if !errors.Is(err, testCase.err) || calls != testCase.calls {
+				t.Errorf("error %v after %d structures, want %v after %d", err, calls, testCase.err, testCase.calls)
 			}
 		})
 	}
