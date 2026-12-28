@@ -79,6 +79,7 @@ const (
 	FieldDestination byte = 6
 	FieldSender      byte = 7
 	FieldSignature   byte = 8
+	FieldUnixFds     byte = 9
 )
 
 // maxMessage is the longest message read: the specification's limit.
@@ -603,13 +604,28 @@ func (decoder *decoder) decode(signature string) (any, error) {
 }
 
 // Message is a D-Bus message: its header fields by code, and its body. Paths, names and the signature are strings,
-// the reply serial a uint32.
+// the reply serial and the number of descriptors uint32s.
 type Message struct {
 	Type   byte
 	Flags  byte
 	Serial uint32
 	Fields map[byte]any
 	Body   []any
+	// Descriptors are the file descriptors that came with a reply to a call on a connection opened with
+	// OpenWithDescriptors, which the caller is to close. A descriptor (h) in the body is an index into them. They are
+	// not sent.
+	Descriptors []*os.File
+}
+
+// closeDescriptors closes the descriptors of a message that goes no further.
+func (message *Message) closeDescriptors() {
+	if message == nil {
+		return
+	}
+	for _, descriptor := range message.Descriptors {
+		_ = descriptor.Close()
+	}
+	message.Descriptors = nil
 }
 
 // Field is a string header field, or "".
@@ -665,7 +681,7 @@ func (message *Message) Marshal(signature string) ([]byte, error) {
 	}
 
 	fields := []any{}
-	for _, code := range []byte{FieldPath, FieldInterface, FieldMember, FieldErrorName, FieldReplySerial, FieldDestination, FieldSender} {
+	for _, code := range []byte{FieldPath, FieldInterface, FieldMember, FieldErrorName, FieldReplySerial, FieldDestination, FieldSender, FieldUnixFds} {
 		value, ok := message.Fields[code]
 		if !ok {
 			continue
@@ -678,7 +694,7 @@ func (message *Message) Marshal(signature string) ([]byte, error) {
 				return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: a path of %T", ErrMessage, value))
 			}
 			kind, value = "o", ObjectPath(text)
-		case FieldReplySerial:
+		case FieldReplySerial, FieldUnixFds:
 			kind = "u"
 		default:
 			kind = "s"
@@ -893,14 +909,52 @@ type Conn struct {
 	limit int64
 	// signals are those read while waiting for a reply, for Wait: the latest maxKept
 	signals []*Message
+	// descriptors are those received that no message read has claimed yet; nil where none are taken
+	descriptors *descriptorQueue
 }
 
-// Open authenticates on a connection as the user this process runs as, and says hello.
+// descriptorQueue holds the file descriptors a connection received, in the order they came, which is that of the
+// messages they belong to.
+type descriptorQueue struct {
+	files []*os.File
+}
+
+// take removes the first count descriptors.
+func (queue *descriptorQueue) take(count uint32) ([]*os.File, error) {
+	if count == 0 {
+		return nil, nil
+	}
+	if uint64(count) > uint64(len(queue.files)) {
+		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: %d descriptors named, %d received", ErrMessage, count, len(queue.files)))
+	}
+	taken := slices.Clone(queue.files[:count])
+	queue.files = slices.Delete(queue.files, 0, int(count))
+
+	return taken, nil
+}
+
+// close closes the descriptors left.
+func (queue *descriptorQueue) close() {
+	for _, file := range queue.files {
+		_ = file.Close()
+	}
+	queue.files = nil
+}
+
+// Open authenticates on a connection as the user this process runs as, and says hello. A reply that carries a file
+// descriptor cannot be received on it: OpenWithDescriptors is for those.
 func Open(conn net.Conn) (*Conn, error) {
 	if conn == nil {
 		return nil, altshiftErrors.NewWithTrace(nil_error.New("conn"))
 	}
-	opened := &Conn{conn: conn, reader: bufio.NewReader(conn), limit: maxMessage}
+
+	return open(conn, conn, nil)
+}
+
+// open authenticates on conn, read through reader, and asks to be sent file descriptors where there is a queue for
+// them, which reader fills.
+func open(conn net.Conn, reader io.Reader, descriptors *descriptorQueue) (*Conn, error) {
+	opened := &Conn{conn: conn, reader: bufio.NewReader(reader), limit: maxMessage, descriptors: descriptors}
 	// the bus checks the identity against the socket's credentials, which are the effective user's
 	uid := hex.EncodeToString([]byte(strconv.Itoa(os.Geteuid())))
 	if _, err := io.WriteString(conn, "\x00AUTH EXTERNAL "+uid+"\r\n"); err != nil {
@@ -912,6 +966,17 @@ func Open(conn net.Conn) (*Conn, error) {
 	}
 	if !strings.HasPrefix(line, "OK ") {
 		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: authentication: %s", ErrRefused, strings.TrimSpace(line)))
+	}
+	if descriptors != nil {
+		if _, err := io.WriteString(conn, "NEGOTIATE_UNIX_FD\r\n"); err != nil {
+			return nil, altshiftErrors.NewWithTrace(fmt.Errorf("conn write: %w", err))
+		}
+		if line, err = opened.reader.ReadString('\n'); err != nil {
+			return nil, altshiftErrors.NewWithTrace(fmt.Errorf("bufio read string: %w", err))
+		}
+		if strings.TrimSpace(line) != "AGREE_UNIX_FD" {
+			return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: file descriptors: %s", ErrRefused, strings.TrimSpace(line)))
+		}
 	}
 	if _, err := io.WriteString(conn, "BEGIN\r\n"); err != nil {
 		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("conn write: %w", err))
@@ -943,11 +1008,37 @@ func (opened *Conn) UniqueName() string {
 
 // Close closes the connection.
 func (opened *Conn) Close() error {
+	if opened.descriptors != nil {
+		opened.descriptors.close()
+	}
 	if err := opened.conn.Close(); err != nil {
 		return altshiftErrors.NewWithTrace(fmt.Errorf("conn close: %w", err))
 	}
 
 	return nil
+}
+
+// read is readMessage of the connection, with the message's descriptors. A message whose header does not say how many
+// are its own fails the connection, as whose the ones after it are is then not known.
+func (opened *Conn) read() (*Message, bool, error) {
+	read, whole, err := readMessage(opened.reader, opened.limit)
+	if opened.descriptors == nil || !whole {
+		return read, whole, err
+	}
+	if read == nil {
+		return nil, false, err
+	}
+	count, _ := read.Fields[FieldUnixFds].(uint32)
+	taken, takeErr := opened.descriptors.take(count)
+	if takeErr != nil {
+		return nil, false, takeErr
+	}
+	read.Descriptors = taken
+	if err != nil || read.Type != TypeMethodReturn {
+		read.closeDescriptors()
+	}
+
+	return read, whole, err
 }
 
 // Call calls a method and returns its reply, keeping the signals read meanwhile for Wait, the latest 256 of them. An
@@ -983,7 +1074,7 @@ func (opened *Conn) Call(destination string, path string, iface string, member s
 	}
 
 	for {
-		reply, whole, err := readMessage(opened.reader, opened.limit)
+		reply, whole, err := opened.read()
 		if err != nil {
 			if whole && (reply == nil || !answers(reply, request)) {
 				continue
@@ -998,6 +1089,7 @@ func (opened *Conn) Call(destination string, path string, iface string, member s
 			continue
 		}
 		if !answers(reply, request) {
+			reply.closeDescriptors()
 			continue
 		}
 		if reply.Type == TypeError {
@@ -1053,13 +1145,14 @@ func (opened *Conn) Wait(match func(*Message) bool) (*Message, error) {
 	opened.signals = nil
 
 	for {
-		read, whole, err := readMessage(opened.reader, opened.limit)
+		read, whole, err := opened.read()
 		if err != nil {
 			if whole {
 				continue
 			}
 			return nil, err
 		}
+		read.closeDescriptors()
 		if read.Type == TypeSignal && match(read) {
 			return read, nil
 		}
