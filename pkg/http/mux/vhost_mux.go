@@ -2,7 +2,9 @@ package mux
 
 import (
 	"crypto/tls"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -20,6 +22,7 @@ import (
 	altshiftHttpTypes "github.com/altshiftab/utils_go/pkg/http/types"
 	"github.com/altshiftab/utils_go/pkg/http/types/problem_detail"
 	altshiftStrings "github.com/altshiftab/utils_go/pkg/strings"
+	"github.com/altshiftab/utils_go/pkg/utils"
 )
 
 type VhostMuxSpecification struct {
@@ -57,6 +60,55 @@ type VhostMux struct {
 	// own Host. With TrustedProxies and without TrustForwardedFor it is believed
 	// of no request. See forwarded_headers.ResolveAuthority.
 	TrustForwardedHost bool
+}
+
+// Validate reports everything wrong with the vhosts, joined into one error, or nil. Call it once,
+// after the last vhost is in place and before the server starts, and refuse to start on an error.
+//
+// It refuses what would otherwise be answered with a 500 on every request, one host at a time and
+// only once that host is asked for: no map of hosts at all, a host with no specification, and a
+// specification that neither redirects nor has a mux. And it asks every mux that can say whether it
+// is one to serve, a Mux above all, naming the host of each that is not.
+//
+// A specification that redirects is not asked about its mux: the redirect is what is served.
+func (vhostMux *VhostMux) Validate() error {
+	if vhostMux == nil {
+		return altshiftErrors.NewWithTrace(nil_error.New("vhost mux"))
+	}
+
+	if vhostMux.HostToSpecification == nil {
+		return altshiftErrors.NewWithTrace(nil_error.New("host to mux specification"))
+	}
+
+	var errs []error
+
+	for _, host := range slices.Sorted(maps.Keys(vhostMux.HostToSpecification)) {
+		specification := vhostMux.HostToSpecification[host]
+		if specification == nil {
+			errs = append(errs, fmt.Errorf("%w (host %q)", nil_error.New("mux specification"), host))
+			continue
+		}
+
+		if specification.RedirectTo != "" {
+			continue
+		}
+
+		if utils.IsNil(specification.Mux) {
+			errs = append(
+				errs,
+				fmt.Errorf("%w: neither a mux nor a redirect (host %q)", muxErrors.ErrUnusableMuxSpecification, host),
+			)
+			continue
+		}
+
+		if validator, ok := specification.Mux.(interface{ Validate() error }); ok {
+			if err := validator.Validate(); err != nil {
+				errs = append(errs, fmt.Errorf("host %q: %w", host, err))
+			}
+		}
+	}
+
+	return errors.Join(errs...)
 }
 
 func (vhostMux *VhostMux) PatchHttpServer(httpServer *http.Server) {

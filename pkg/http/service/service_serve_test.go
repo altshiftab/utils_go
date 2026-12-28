@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/altshiftab/utils_go/pkg/errors/types/nil_error"
+	muxErrors "github.com/altshiftab/utils_go/pkg/http/mux/errors"
 	"github.com/altshiftab/utils_go/pkg/http/mux/types/endpoint"
 	muxResponse "github.com/altshiftab/utils_go/pkg/http/mux/types/response"
 	muxResponseError "github.com/altshiftab/utils_go/pkg/http/mux/types/response_error"
@@ -86,6 +87,7 @@ func TestServeListenerFinishesRequestsBeingHandled(t *testing.T) {
 			&endpoint.Endpoint{
 				Path:   "/",
 				Method: http.MethodGet,
+				Public: true,
 				Handler: func(_ *http.Request, _ []byte) (*muxResponse.Response, *muxResponseError.ResponseError) {
 					close(started)
 					<-release
@@ -197,6 +199,7 @@ func TestServeListenerReportsShutdownTimeout(t *testing.T) {
 			&endpoint.Endpoint{
 				Path:   "/",
 				Method: http.MethodGet,
+				Public: true,
 				Handler: func(_ *http.Request, _ []byte) (*muxResponse.Response, *muxResponseError.ResponseError) {
 					close(started)
 					<-release
@@ -409,5 +412,78 @@ func TestServeStopsOnSignal(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("serving never stopped")
+	}
+}
+
+// ungatedEndpoint is one that says it needs a credential with nothing to require one: what the mux's
+// Validate refuses.
+func ungatedEndpoint() *endpoint.Endpoint {
+	ungated := noContentEndpoint()
+	ungated.Path = "/ungated"
+	ungated.Public = false
+	return ungated
+}
+
+func TestServeRefusesAMuxThatIsNotOneToServe(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name string
+		// serve serves the service by one of the ways it is served, the listener being one nothing
+		// else holds.
+		serve func(t *testing.T, service *Service, listener net.Listener) error
+	}{
+		{
+			name: "serve listener",
+			serve: func(t *testing.T, service *Service, listener net.Listener) error {
+				return service.ServeListener(t.Context(), listener)
+			},
+		},
+		{
+			// On an address that is taken, so that being refused for the mux rather than for the
+			// address shows that the mux was asked before anything was listened on.
+			name: "serve context",
+			serve: func(t *testing.T, service *Service, listener net.Listener) error {
+				service.Server.Addr = listener.Addr().String()
+				return service.ServeContext(t.Context())
+			},
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			// Added after New has returned, as a service's owner adds its own.
+			service, err := New(service_config.WithEndpoints(noContentEndpoint()))
+			if err != nil {
+				t.Fatalf("new: %v", err)
+			}
+			service.Mux.Add(ungatedEndpoint())
+
+			listener := listen(t)
+			t.Cleanup(func() { _ = listener.Close() })
+
+			// Returned while the context still stands: a service that served would not return
+			// before it was cancelled.
+			err = testCase.serve(t, service, listener)
+			if !errors.Is(err, muxErrors.ErrEndpointWithoutAuthentication) {
+				t.Fatalf("got %v, want %v", err, muxErrors.ErrEndpointWithoutAuthentication)
+			}
+		})
+	}
+}
+
+func TestServeWithoutAMuxAsksNothing(t *testing.T) {
+	t.Parallel()
+
+	service, err := New(service_config.WithEndpoints(noContentEndpoint()))
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	service.Mux = nil
+
+	if err := service.validate(); err != nil {
+		t.Errorf("validate: got %v, want no error", err)
 	}
 }

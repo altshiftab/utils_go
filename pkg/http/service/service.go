@@ -36,10 +36,30 @@ type Service struct {
 	keyFile         string
 }
 
+// validate refuses a mux that is not one to serve: see altshiftMux.Mux.Validate. It is asked as
+// serving starts rather than by New, which returns before the service's owner has added its own
+// endpoints, and it reads the endpoints as they are then. A service with no mux, its server's
+// handler being something else, has nothing to ask.
+func (service *Service) validate() error {
+	if service.Mux == nil {
+		return nil
+	}
+
+	if err := service.Mux.Validate(); err != nil {
+		return altshiftErrors.NewWithTrace(fmt.Errorf("mux validate: %w", err))
+	}
+
+	return nil
+}
+
 // Serve serves until the process is asked to stop, and then lets the requests it is handling
 // finish. A process is asked to stop whenever the instance it runs on is replaced or scaled in, and
 // a request killed midway leaves whatever it was doing half done, so the signal is handled rather
 // than left to end the process.
+//
+// It serves nothing, and returns an error, where the mux is not one to serve; ServeContext and
+// ServeListener likewise. A server started by other means, the Server's own ListenAndServe, is not
+// held to that, and its owner calls the mux's Validate.
 func (service *Service) Serve() error {
 	signals := service.signals
 	if len(signals) == 0 {
@@ -69,6 +89,11 @@ func (service *Service) ServeContext(ctx context.Context) error {
 		return altshiftErrors.NewWithTrace(empty_error.New("http server address"))
 	}
 
+	// Before the address is listened on, so that nothing connects to a service that will not serve.
+	if err := service.validate(); err != nil {
+		return err
+	}
+
 	var listenConfig net.ListenConfig
 	listener, err := listenConfig.Listen(ctx, "tcp", address)
 	if err != nil {
@@ -88,6 +113,10 @@ func (service *Service) ServeContext(ctx context.Context) error {
 func (service *Service) ServeListener(ctx context.Context, listener net.Listener) error {
 	if listener == nil {
 		return altshiftErrors.NewWithTrace(nil_error.New("listener"))
+	}
+
+	if err := service.validate(); err != nil {
+		return err
 	}
 
 	if err := service.serve(ctx, listener); err != nil {
