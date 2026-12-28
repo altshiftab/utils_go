@@ -81,6 +81,10 @@ func TestMux_Stream(t *testing.T) {
 		{name: "cut, no length, with a status", status: http.StatusOK, bodies: []string{"abc"}, err: errStreamSource, wantStatus: http.StatusOK, wantLength: -1, wantBody: "abc", wantCut: true},
 		{name: "cut, with a length", length: 6, bodies: []string{"abc"}, err: errStreamSource, wantStatus: http.StatusOK, wantLength: 6, wantBody: "abc", wantCut: true},
 		{name: "cut, over HTTP/2", http2: true, bodies: []string{"abc"}, err: errStreamSource, wantStatus: http.StatusOK, wantLength: -1, wantBody: "abc", wantCut: true},
+		{name: "an empty chunk first", bodies: []string{"", "abc", "", "def"}, wantStatus: http.StatusOK, wantLength: -1, wantBody: "abcdef"},
+		{name: "an empty chunk first, with a status", status: http.StatusOK, bodies: []string{"", "abcdef"}, wantStatus: http.StatusOK, wantLength: -1, wantBody: "abcdef"},
+		{name: "no chunks", wantStatus: http.StatusNoContent},
+		{name: "head, an empty chunk first", method: http.MethodHead, length: 6, bodies: []string{"", "abcdef"}, wantStatus: http.StatusOK, wantLength: 6},
 		{name: "head", method: http.MethodHead, length: 6, bodies: []string{"abc", "def"}, wantStatus: http.StatusOK, wantLength: 6},
 	}
 
@@ -201,6 +205,54 @@ func TestMux_StreamFailsAtOnce(t *testing.T) {
 				t.Errorf("Content-Disposition %q of the response not given", disposition)
 			}
 		})
+	}
+}
+
+// wrappedWriter passes on what it wraps, as a middleware's does, and is no flusher itself.
+type wrappedWriter struct {
+	http.ResponseWriter
+}
+
+func (w *wrappedWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func TestMux_StreamThroughAWrappedWriter(t *testing.T) {
+	t.Parallel()
+
+	handler := streamMux(func() *muxResponse.Response {
+		return &muxResponse.Response{BodyStreamer: chunks(nil, "abc", "def")}
+	})
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		handler.ServeHTTP(&wrappedWriter{ResponseWriter: writer}, request)
+	}))
+	t.Cleanup(server.Close)
+
+	if got := fetchStream(t, server, http.MethodGet); got.err != nil || got.status != http.StatusOK || got.body != "abcdef" {
+		t.Errorf("status %d, body %q, %v; want the whole stream", got.status, got.body, got.err)
+	}
+}
+
+// An error answered in the place of a response that could not be made carries none of its headers.
+func TestMux_UnusableResponseLeavesNoHeaders(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(streamMux(func() *muxResponse.Response {
+		return &muxResponse.Response{
+			Headers: []*muxResponse.HeaderEntry{
+				{Name: "Content-Length", Value: "6"},
+				{Name: "Content-Type", Value: "not a type"},
+			},
+			Body: []byte("abcdef"),
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	got := fetchStream(t, server, http.MethodGet)
+
+	if got.err != nil || got.status != http.StatusInternalServerError || len(got.body) <= 6 || len(got.header.Values("Cache-Control")) != 1 {
+		t.Errorf("status %d, body %q, %v, headers %v; want a problem of status 500, whole", got.status, got.body, got.err, got.header)
 	}
 }
 

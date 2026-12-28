@@ -137,6 +137,9 @@ func (responseWriter *ResponseWriter) Write(data []byte) (int, error) {
 	return n, nil
 }
 
+// WriteResponse writes a response, whole or as a stream. Where it fails before anything has been sent, the
+// headers are left as they were, for what is answered instead: it must not carry this response's, its length
+// among them.
 func (responseWriter *ResponseWriter) WriteResponse(
 	ctx context.Context,
 	response *muxTypesResponse.Response,
@@ -146,6 +149,23 @@ func (responseWriter *ResponseWriter) WriteResponse(
 		return nil
 	}
 
+	headerBefore := responseWriter.Header().Clone()
+
+	err := responseWriter.writeResponse(ctx, response, acceptEncoding)
+	if err != nil && !responseWriter.WriteHeaderCalled {
+		header := responseWriter.Header()
+		clear(header)
+		maps.Copy(header, headerBefore)
+	}
+
+	return err
+}
+
+func (responseWriter *ResponseWriter) writeResponse(
+	ctx context.Context,
+	response *muxTypesResponse.Response,
+	acceptEncoding *altshiftHttpTypes.AcceptEncoding,
+) error {
 	var defaultHeaders map[string]string
 	if responseWriterDefaultHeaders := responseWriter.DefaultHeaders; responseWriterDefaultHeaders == nil {
 		defaultHeaders = DefaultHeaders
@@ -178,7 +198,6 @@ func (responseWriter *ResponseWriter) WriteResponse(
 	var varyValues []string
 
 	responseWriterHeader := responseWriter.Header()
-	headerBefore := responseWriterHeader.Clone()
 
 	for _, header := range response.Headers {
 		if header == nil || header.Name == "" {
@@ -358,14 +377,7 @@ func (responseWriter *ResponseWriter) WriteResponse(
 
 	if bodyStreamer != nil {
 		if err := responseWriter.writeStream(response); err != nil {
-			// Where nothing has been sent, what is answered instead must not carry this response's headers,
-			// its length among them.
-			if responseWriter.WriteHeaderCalled {
-				responseWriter.StreamCut = true
-			} else {
-				clear(responseWriterHeader)
-				maps.Copy(responseWriterHeader, headerBefore)
-			}
+			responseWriter.StreamCut = responseWriter.WriteHeaderCalled
 
 			return fmt.Errorf("write stream: %w", err)
 		}
@@ -389,8 +401,7 @@ func (responseWriter *ResponseWriter) WriteResponse(
 // How the body is framed is left to net/http, which knows the protocol: by a Content-Length header where
 // there is one, and otherwise chunked in HTTP/1.1 and by the stream's end in HTTP/2.
 func (responseWriter *ResponseWriter) writeStream(response *muxTypesResponse.Response) error {
-	flusher, ok := responseWriter.ResponseWriter.(http.Flusher)
-	if !ok {
+	if !canFlush(responseWriter.ResponseWriter) {
 		return muxErrors.ErrNoResponseWriterFlusher
 	}
 
@@ -426,6 +437,11 @@ func (responseWriter *ResponseWriter) writeStream(response *muxTypesResponse.Res
 			return fmt.Errorf("body streamer: %w", err)
 		}
 
+		// With no status given, a write of nothing would be answered as a response with no content.
+		if len(bodyChunk) == 0 && response.StatusCode == 0 && !responseWriter.WriteHeaderCalled {
+			continue
+		}
+
 		if err := setWriteDeadline(time.Now().Add(response.StreamWriteTimeout)); err != nil {
 			return err
 		}
@@ -443,11 +459,7 @@ func (responseWriter *ResponseWriter) writeStream(response *muxTypesResponse.Res
 
 		// Unlike http.Flusher's, the controller's flush says whether the chunk could be sent.
 		if err := controller.Flush(); err != nil {
-			if !errors.Is(err, http.ErrNotSupported) {
-				return altshiftErrors.NewWithTrace(fmt.Errorf("http response controller flush: %w", err))
-			}
-
-			flusher.Flush()
+			return altshiftErrors.NewWithTrace(fmt.Errorf("http response controller flush: %w", err))
 		}
 
 		// How long the next chunk is in coming is not the client's doing.
@@ -469,6 +481,20 @@ func (responseWriter *ResponseWriter) writeStream(response *muxTypesResponse.Res
 	}
 
 	return nil
+}
+
+// canFlush says whether a response controller can flush the writer: it, or one it wraps, is a flusher.
+func canFlush(writer http.ResponseWriter) bool {
+	for {
+		switch converted := writer.(type) {
+		case http.Flusher, interface{ FlushError() error }:
+			return true
+		case interface{ Unwrap() http.ResponseWriter }:
+			writer = converted.Unwrap()
+		default:
+			return false
+		}
+	}
 }
 
 // statusHasContent says whether a response of the status carries content, if only an empty one.
