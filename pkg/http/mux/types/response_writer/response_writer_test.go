@@ -197,8 +197,9 @@ func TestWriteResponse_Streaming(t *testing.T) {
 		if got := recorder.Body.String(); got != "chunk-1;chunk-2" {
 			t.Fatalf("body = %q, want %q", got, "chunk-1;chunk-2")
 		}
-		if got := recorder.Header().Get("Transfer-Encoding"); got != "chunked" {
-			t.Errorf("Transfer-Encoding = %q, want chunked", got)
+		// The framing is net/http's to choose, and to say.
+		if got := recorder.Header().Get("Transfer-Encoding"); got != "" {
+			t.Errorf("Transfer-Encoding = %q, want none", got)
 		}
 	})
 

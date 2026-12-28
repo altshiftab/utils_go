@@ -2,10 +2,13 @@ package response_writer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/altshiftab/utils_go/pkg/errors/types/nil_error"
 
@@ -69,6 +72,10 @@ type ResponseWriter struct {
 	WrittenBody       []byte
 	// WrittenBodySize is how many bytes of body were written, kept or not.
 	WrittenBodySize int
+	// StreamCut is whether a streamed body ended before its end, with its status and headers sent. Whoever
+	// serves the request must then cut the connection, by panicking with http.ErrAbortHandler: returning
+	// would have the client take the part for the whole.
+	StreamCut bool
 
 	DefaultHeaders         map[string]string
 	DefaultDocumentHeaders map[string]string
@@ -171,6 +178,8 @@ func (responseWriter *ResponseWriter) WriteResponse(
 	var varyValues []string
 
 	responseWriterHeader := responseWriter.Header()
+	headerBefore := responseWriterHeader.Clone()
+
 	for _, header := range response.Headers {
 		if header == nil || header.Name == "" {
 			continue
@@ -347,41 +356,116 @@ func (responseWriter *ResponseWriter) WriteResponse(
 		}
 	}
 
+	if bodyStreamer != nil {
+		if err := responseWriter.writeStream(response); err != nil {
+			// Where nothing has been sent, what is answered instead must not carry this response's headers,
+			// its length among them.
+			if responseWriter.WriteHeaderCalled {
+				responseWriter.StreamCut = true
+			} else {
+				clear(responseWriterHeader)
+				maps.Copy(responseWriterHeader, headerBefore)
+			}
+
+			return fmt.Errorf("write stream: %w", err)
+		}
+
+		return nil
+	}
+
 	if response.StatusCode != 0 {
 		responseWriter.WriteHeader(response.StatusCode)
 	}
 
-	if bodyStreamer != nil {
-		flusher, ok := responseWriter.ResponseWriter.(http.Flusher)
-		if !ok {
-			return muxErrors.ErrNoResponseWriterFlusher
+	if _, err := responseWriter.Write(body); err != nil {
+		return fmt.Errorf("mux response writer write: %w", err)
+	}
+
+	return nil
+}
+
+// writeStream writes the status and the streamed body of a response whose headers are set.
+//
+// How the body is framed is left to net/http, which knows the protocol: by a Content-Length header where
+// there is one, and otherwise chunked in HTTP/1.1 and by the stream's end in HTTP/2.
+func (responseWriter *ResponseWriter) writeStream(response *muxTypesResponse.Response) error {
+	flusher, ok := responseWriter.ResponseWriter.(http.Flusher)
+	if !ok {
+		return muxErrors.ErrNoResponseWriterFlusher
+	}
+
+	if _, ok := responseWriter.Header()["Transfer-Encoding"]; ok {
+		return muxErrors.ErrTransferEncodingAlreadySet
+	}
+
+	controller := http.NewResponseController(responseWriter.ResponseWriter)
+
+	// A writer without deadlines, as a test's recorder, is written to without one.
+	setWriteDeadline := func(deadline time.Time) error {
+		if response.StreamWriteTimeout <= 0 {
+			return nil
 		}
 
-		if _, ok := responseWriterHeader["Transfer-Encoding"]; ok {
-			return muxErrors.ErrTransferEncodingAlreadySet
+		if err := controller.SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return altshiftErrors.NewWithTrace(fmt.Errorf("http response controller set write deadline: %w", err))
 		}
 
-		// TODO: Figure out how to support HTTP/2?
-		responseWriterHeader.Set("Transfer-Encoding", "chunked")
+		return nil
+	}
 
-		for bodyChunk, err := range bodyStreamer {
-			if err != nil {
-				return fmt.Errorf("body streamer: %w", err)
+	// The status waits for the first chunk, before which nothing would be sent anyway: a stream that fails
+	// at once can then still be answered with an error.
+	writeStatus := func() {
+		if response.StatusCode != 0 && !responseWriter.WriteHeaderCalled {
+			responseWriter.WriteHeader(response.StatusCode)
+		}
+	}
+
+	for bodyChunk, err := range response.BodyStreamer {
+		if err != nil {
+			return fmt.Errorf("body streamer: %w", err)
+		}
+
+		if err := setWriteDeadline(time.Now().Add(response.StreamWriteTimeout)); err != nil {
+			return err
+		}
+
+		writeStatus()
+
+		if _, err := responseWriter.Write(bodyChunk); err != nil {
+			return fmt.Errorf("mux response writer write: %w", err)
+		}
+
+		// A HEAD request is answered by the headers, which are the same whatever the stream goes on to say.
+		if responseWriter.IsHeadRequest {
+			break
+		}
+
+		// Unlike http.Flusher's, the controller's flush says whether the chunk could be sent.
+		if err := controller.Flush(); err != nil {
+			if !errors.Is(err, http.ErrNotSupported) {
+				return altshiftErrors.NewWithTrace(fmt.Errorf("http response controller flush: %w", err))
 			}
 
-			if _, err := responseWriter.Write(bodyChunk); err != nil {
-				return fmt.Errorf("mux response writer write: %w", err)
-			}
 			flusher.Flush()
 		}
 
-		if _, err := responseWriter.Write([]byte{}); err != nil {
-			return fmt.Errorf("mux response writer write (empty chunk): %w", err)
+		// How long the next chunk is in coming is not the client's doing.
+		if err := setWriteDeadline(time.Time{}); err != nil {
+			return err
 		}
-	} else {
-		if _, err := responseWriter.Write(body); err != nil {
-			return fmt.Errorf("mux response writer write: %w", err)
-		}
+	}
+
+	// What ends the response is written once this returns, to a client that may have stopped reading.
+	// net/http lifts the deadline before the connection serves another request.
+	if err := setWriteDeadline(time.Now().Add(response.StreamWriteTimeout)); err != nil {
+		return err
+	}
+
+	writeStatus()
+
+	if _, err := responseWriter.Write([]byte{}); err != nil {
+		return fmt.Errorf("mux response writer write (empty chunk): %w", err)
 	}
 
 	return nil

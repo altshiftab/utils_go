@@ -219,7 +219,9 @@ func (bm *baseMux) ServeHttpWithCallback(
 
 	var responseWriter *muxTypesResponseWriter.ResponseWriter
 
-	if convertedResponseWriter, ok := originalResponseWriter.(*muxTypesResponseWriter.ResponseWriter); ok {
+	// A mux served by another, as one of a vhost mux's is, writes to the writer of the one outside it.
+	convertedResponseWriter, nested := originalResponseWriter.(*muxTypesResponseWriter.ResponseWriter)
+	if nested {
 		responseWriter = convertedResponseWriter
 		originalResponseWriter = convertedResponseWriter.ResponseWriter
 
@@ -321,15 +323,22 @@ func (bm *baseMux) ServeHttpWithCallback(
 				if err := responseWriter.WriteResponse(request.Context(), response, acceptEncoding); err != nil {
 					// The status and the size, never the response: its body is whatever the service
 					// answered, which the HTTP context's body masks cover and an error's values do not.
+					writeError := altshiftErrors.New(
+						fmt.Errorf("write response: %w", err),
+						response.StatusCode,
+						len(response.Body),
+					)
+
+					// A client that leaves in the middle of a stream, as one seeking in a file does, is no
+					// fault of the server's.
+					failure := &muxTypesResponseError.ResponseError{ServerError: writeError}
+					if responseWriter.StreamCut && request.Context().Err() != nil {
+						failure = &muxTypesResponseError.ResponseError{ClientError: writeError}
+					}
+
 					responseErrorHandler(
 						altshiftHttpContext.WithHttpContextValue(request.Context(), httpContext),
-						&muxTypesResponseError.ResponseError{
-							ServerError: altshiftErrors.New(
-								fmt.Errorf("write response: %w", err),
-								response.StatusCode,
-								len(response.Body),
-							),
-						},
+						failure,
 						responseWriter,
 					)
 				}
@@ -358,6 +367,14 @@ func (bm *baseMux) ServeHttpWithCallback(
 
 	if doneCallback := bm.DoneCallback; doneCallback != nil {
 		doneCallback(altshiftHttpContext.WithHttpContextValue(request.Context(), httpContext))
+	}
+
+	// Returning would end the response as a whole one: net/http closes a chunked body with its last chunk,
+	// and the client takes what it got for everything there was. The connection is cut instead, last of
+	// all, which is the one way left to say that the rest is missing: by the outermost mux, so that each
+	// has made its done callback.
+	if responseWriter.StreamCut && !nested {
+		panic(http.ErrAbortHandler)
 	}
 }
 
