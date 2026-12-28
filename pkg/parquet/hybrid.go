@@ -32,6 +32,9 @@ func decodeHybrid(destination []uint32, data []byte, width int, count int) ([]ui
 			}
 			current := data[position]
 			position++
+			if shift == 63 && current > 1 {
+				return nil, fmt.Errorf("%w: a run of more than 64 bits of length", ErrMalformed)
+			}
 			header |= uint64(current&0x7f) << shift
 			if current&0x80 == 0 {
 				break

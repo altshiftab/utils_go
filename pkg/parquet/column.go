@@ -302,16 +302,20 @@ func (c *chunkReader) values(store store, header *pageHeader, levels []byte, pag
 		if c.column.Type != Boolean {
 			return fmt.Errorf("%w: values of type %s encoded as %s", ErrUnsupported, c.column.Type, header.encoding)
 		}
-		if len(page) < 4 {
-			return fmt.Errorf("%w: a page without its values", ErrMalformed)
-		}
-		size := binary.LittleEndian.Uint32(page)
-		if uint64(size) > uint64(len(page)-4) { //nolint:gosec // A length is not negative.
-			return fmt.Errorf("%w: values of %d bytes in a page of %d", ErrMalformed, size, len(page))
-		}
-		var err error
-		if c.indexes, err = decodeHybrid(c.indexes[:0], page[4:4+size], 1, present); err != nil {
-			return err
+		c.indexes = c.indexes[:0]
+		// A page of nulls alone has no values, and a writer may write nothing for them, not even their length.
+		if present > 0 {
+			if len(page) < 4 {
+				return fmt.Errorf("%w: a page without its values", ErrMalformed)
+			}
+			size := binary.LittleEndian.Uint32(page)
+			if uint64(size) > uint64(len(page)-4) { //nolint:gosec // A length is not negative.
+				return fmt.Errorf("%w: values of %d bytes in a page of %d", ErrMalformed, size, len(page))
+			}
+			var err error
+			if c.indexes, err = decodeHybrid(c.indexes, page[4:4+size], 1, present); err != nil {
+				return err
+			}
 		}
 		if err := store.numbered(c.indexes); err != nil {
 			return err

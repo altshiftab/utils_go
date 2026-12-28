@@ -3,6 +3,7 @@ package parquet
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/binary"
 	"errors"
 	"math"
 	"os"
@@ -67,6 +68,7 @@ func TestPagesMadeByHand(t *testing.T) {
 	letters := &Column{Name: "letters", Type: FixedLenByteArray, TypeLength: 1}
 	numbers := &Column{Name: "numbers", Type: Int32, Optional: true, maxDefinition: 1}
 	flags := &Column{Name: "flags", Type: Boolean}
+	maybe := &Column{Name: "maybe", Type: Boolean, Optional: true, maxDefinition: 1}
 
 	// One row, the last of the dictionary's eight letters: an index of three bits, repeated once.
 	eight := []byte("abcdefgh")
@@ -170,6 +172,47 @@ func TestPagesMadeByHand(t *testing.T) {
 			want: &Values{Type: Int32, Int32s: []int32{7}},
 		},
 		{
+			// The levels, their length first, and no values at all.
+			name:    "booleans as runs with nothing but nulls",
+			column:  maybe,
+			rows:    2,
+			maxRows: 8,
+			pages:   [][]byte{dataPage(2, RLE, 6, []byte{2, 0, 0, 0, 0x04, 0x00})},
+			want:    &Values{Type: Boolean, Null: []bool{true, true}, Booleans: []bool{false, false}},
+		},
+		{
+			name:    "booleans as runs",
+			column:  maybe,
+			rows:    3,
+			maxRows: 8,
+			pages:   [][]byte{dataPage(3, RLE, 12, []byte{2, 0, 0, 0, 0x03, 0b101, 2, 0, 0, 0, 0x04, 0x01})},
+			want:    &Values{Type: Boolean, Null: []bool{false, true, false}, Booleans: []bool{true, false, true}},
+		},
+		{
+			name:    "a data page described as a dictionary is",
+			column:  letters,
+			rows:    1,
+			maxRows: 8,
+			pages:   [][]byte{page(pageData, 1, 7, thriftNumbers(1, int(Plain)), []byte("z"))},
+			err:     ErrMalformed,
+		},
+		{
+			name:    "a dictionary described as a data page is",
+			column:  letters,
+			rows:    1,
+			maxRows: 8,
+			pages:   [][]byte{page(pageDictionary, 8, 5, thriftNumbers(8, int(Plain), int(RLE), int(RLE)), eight), lastLetter},
+			err:     ErrMalformed,
+		},
+		{
+			name:    "a page of the second version described as one of the first is",
+			column:  letters,
+			rows:    1,
+			maxRows: 8,
+			pages:   [][]byte{page(pageDataV2, 1, 5, thriftNumbers(1, int(Plain), int(RLE), int(RLE)), []byte("z"))},
+			err:     ErrMalformed,
+		},
+		{
 			name:    "a page of more values than rows are left",
 			column:  letters,
 			rows:    1,
@@ -259,7 +302,7 @@ func sameValues(a *Values, b *Values) bool {
 		return a == b
 	}
 
-	return a.Type == b.Type && slices.Equal(a.Null, b.Null) && slices.Equal(a.Int32s, b.Int32s) && len(a.ByteArrays) == len(b.ByteArrays) &&
+	return a.Type == b.Type && slices.Equal(a.Null, b.Null) && slices.Equal(a.Int32s, b.Int32s) && slices.Equal(a.Booleans, b.Booleans) && len(a.ByteArrays) == len(b.ByteArrays) &&
 		bytes.Equal(bytes.Join(a.ByteArrays, []byte{0}), bytes.Join(b.ByteArrays, []byte{0}))
 }
 
@@ -293,6 +336,43 @@ func TestCountsBeyondAnIntOf32Bits(t *testing.T) {
 		file.RowGroups[0].Chunks[0].NumValues = math.MaxInt32 + 1
 
 		if _, err := file.ReadColumn(0, 0); !errors.Is(err, ErrUnsupported) {
+			t.Errorf("error %v, want what is unsupported", err)
+		}
+	})
+}
+
+func TestAnEncryptedFileWhoseMetadataReads(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the file says how it is encrypted", func(t *testing.T) {
+		t.Parallel()
+
+		// A file as it is, and then field 8 of its metadata, numbered in full: a structure with nothing in it.
+		whole := fixture(t, "arrow_small.parquet")
+		length := int(binary.LittleEndian.Uint32(whole[len(whole)-8:]))
+		footer := whole[len(whole)-8-length : len(whole)-8]
+
+		if _, err := decodeFile(footer); err != nil {
+			t.Fatalf("decode file: %v", err)
+		}
+
+		encrypted := slices.Concat(footer[:len(footer)-1], []byte{0x0c, 0x10, 0x00, 0x00})
+		if _, err := decodeFile(encrypted); !errors.Is(err, ErrUnsupported) {
+			t.Errorf("error %v, want what is unsupported", err)
+		}
+	})
+
+	t.Run("a column says how it is encrypted", func(t *testing.T) {
+		t.Parallel()
+
+		// Field 3, the column's description, and field 8.
+		plain := []byte{0x3c, 0x00, 0x00}
+		if _, err := decodeColumnChunk(&thriftReader{data: plain}); err != nil {
+			t.Fatalf("decode column chunk: %v", err)
+		}
+
+		encrypted := []byte{0x3c, 0x00, 0x5c, 0x00, 0x00}
+		if _, err := decodeColumnChunk(&thriftReader{data: encrypted}); !errors.Is(err, ErrUnsupported) {
 			t.Errorf("error %v, want what is unsupported", err)
 		}
 	})

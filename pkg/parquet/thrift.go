@@ -54,6 +54,10 @@ func (r *thriftReader) varint() (uint64, error) {
 		}
 		current := r.data[r.position]
 		r.position++
+		if shift == 63 && current > 1 {
+			// The tenth byte has room for one bit more.
+			break
+		}
 		value |= uint64(current&0x7f) << shift
 		if current&0x80 == 0 {
 			return value, nil
@@ -89,6 +93,9 @@ func (r *thriftReader) readStruct(field func(id int16, kind byte) (bool, error))
 			return nil
 		}
 
+		if int(last)+int(header[0]>>4) > math.MaxInt16 {
+			return fmt.Errorf("%w: a field numbered past %d", ErrMalformed, math.MaxInt16)
+		}
 		id := last + int16(header[0]>>4)
 		if header[0]>>4 == 0 {
 			value, err := r.zigzag()

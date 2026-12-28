@@ -84,6 +84,9 @@ func decodeFile(footer []byte) (*File, error) {
 			createdBy, err := reader.text(kind)
 			file.CreatedBy = createdBy
 			return true, err
+		case 8:
+			// A file may be encrypted and its metadata left to read.
+			return false, fmt.Errorf("%w: an encrypted file", ErrUnsupported)
 		}
 		return false, nil
 	})
@@ -392,6 +395,8 @@ func decodeColumnChunk(reader *thriftReader) (*ColumnChunk, error) {
 			}
 			described = true
 			return true, decodeColumnMetadata(reader, chunk)
+		case 8:
+			return false, fmt.Errorf("%w: an encrypted column", ErrUnsupported)
 		}
 		return false, nil
 	})
@@ -478,6 +483,9 @@ const (
 	pageDataV2     = 3
 )
 
+// ownHeader is the field of a page's header that describes a page of each kind.
+var ownHeader = map[int]int16{pageData: 5, pageDictionary: 7, pageDataV2: 8}
+
 type pageHeader struct {
 	kind             int
 	uncompressedSize int
@@ -562,16 +570,15 @@ func decodePageHeader(data []byte) (*pageHeader, int, error) {
 			size, err := reader.int32(kind)
 			header.compressedSize = int(size)
 			return true, err
-		case 5, 7:
-			if kind != thriftStruct {
+		case 5, 7, 8:
+			// A page is described by the header of its own kind, and another's says nothing of it.
+			if kind != thriftStruct || id != ownHeader[header.kind] {
 				return false, nil
+			}
+			if id == 8 {
+				return true, second()
 			}
 			return true, inner(id == 7)
-		case 8:
-			if kind != thriftStruct {
-				return false, nil
-			}
-			return true, second()
 		}
 		return false, nil
 	})

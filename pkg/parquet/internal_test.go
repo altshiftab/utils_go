@@ -147,6 +147,7 @@ func TestDecodeHybrid(t *testing.T) {
 		{name: "a repeated value cut short", data: []byte{0x04, 0x34}, width: 10, count: 2, err: ErrMalformed},
 		{name: "a repeated value beyond its bits", data: []byte{0x04, 0x04}, width: 2, count: 2, err: ErrMalformed},
 		{name: "packed values cut short", data: []byte{0x03, 0x88}, width: 3, count: 8, err: ErrMalformed},
+		{name: "a header of more than 64 bits", data: slices.Concat([]byte{0x81}, bytes.Repeat([]byte{0x80}, 8), []byte{0x02, 0x07, 0x07}), width: 3, count: 1, err: ErrMalformed},
 		{name: "a header that never ends", data: bytes.Repeat([]byte{0x80}, 12), width: 3, count: 1, err: ErrMalformed},
 		{
 			name:  "a packed run that says it is longer than anything",
@@ -316,6 +317,8 @@ func TestThriftRefuses(t *testing.T) {
 		{name: "structures nested too deep", data: nested},
 		{name: "lists nested too deep", data: slices.Concat([]byte{0x19}, bytes.Repeat([]byte{0x19}, maxThriftDepth), []byte{0x05, 0x00})},
 		{name: "maps nested too deep", data: slices.Concat([]byte{0x1b}, bytes.Repeat([]byte{0x01, 0x5b, 0x00}, maxThriftDepth), []byte{0x00, 0x00})},
+		{name: "a number of more than 64 bits", data: slices.Concat([]byte{0x15}, bytes.Repeat([]byte{0x80}, 9), []byte{0x02, 0x00})},
+		{name: "a field numbered past what a field can be", data: []byte{0x01, 0xfe, 0xff, 0x03, 0x11, 0x00}},
 		{name: "a number that never ends", data: append([]byte{0x15}, bytes.Repeat([]byte{0xff}, 11)...)},
 	}
 
