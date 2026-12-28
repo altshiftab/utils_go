@@ -74,6 +74,15 @@ func TestVhostMux_Validate(t *testing.T) {
 			expectedCount: 1,
 		},
 		{
+			name: "a specification whose mux is a nil function",
+			vhostMux: &VhostMux{HostToSpecification: map[string]*VhostMuxSpecification{
+				"a.example": {Mux: http.HandlerFunc(nil)},
+			}},
+			expected:      []error{muxErrors.ErrUnusableMuxSpecification},
+			expectedText:  []string{`"a.example"`},
+			expectedCount: 1,
+		},
+		{
 			name: "a mux with an endpoint nothing requires a credential of",
 			vhostMux: &VhostMux{HostToSpecification: map[string]*VhostMuxSpecification{
 				"a.example": {Mux: New(gated(http.MethodGet, "/a"))},

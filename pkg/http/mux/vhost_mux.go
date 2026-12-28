@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -22,7 +23,6 @@ import (
 	altshiftHttpTypes "github.com/altshiftab/utils_go/pkg/http/types"
 	"github.com/altshiftab/utils_go/pkg/http/types/problem_detail"
 	altshiftStrings "github.com/altshiftab/utils_go/pkg/strings"
-	"github.com/altshiftab/utils_go/pkg/utils"
 )
 
 type VhostMuxSpecification struct {
@@ -62,6 +62,22 @@ type VhostMux struct {
 	TrustForwardedHost bool
 }
 
+// isNilHandler reports whether handler is no handler: nil, or a nil value of a kind that can be,
+// a nil function as much as a nil pointer, either of which would be called on the first request.
+func isNilHandler(handler http.Handler) bool {
+	if handler == nil {
+		return true
+	}
+
+	value := reflect.ValueOf(handler)
+	switch value.Kind() {
+	case reflect.Pointer, reflect.Func, reflect.Map, reflect.Slice, reflect.Chan, reflect.Interface:
+		return value.IsNil()
+	default:
+		return false
+	}
+}
+
 // Validate reports everything wrong with the vhosts, joined into one error, or nil. Call it once,
 // after the last vhost is in place and before the server starts, and refuse to start on an error.
 //
@@ -93,7 +109,7 @@ func (vhostMux *VhostMux) Validate() error {
 			continue
 		}
 
-		if utils.IsNil(specification.Mux) {
+		if isNilHandler(specification.Mux) {
 			errs = append(
 				errs,
 				fmt.Errorf("%w: neither a mux nor a redirect (host %q)", muxErrors.ErrUnusableMuxSpecification, host),

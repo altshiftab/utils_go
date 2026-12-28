@@ -161,7 +161,8 @@ func patchSitemap(mux *altshiftMux.Mux, baseUrl *url.URL) (string, error) {
 		return "", altshiftErrors.NewWithTrace(nil_error.New("sitemap url"))
 	}
 
-	mux.Add(
+	if err := addOwn(
+		mux,
 		&endpointPkg.Endpoint{
 			Path:   "/sitemap.xml",
 			Method: http.MethodGet,
@@ -180,7 +181,9 @@ func patchSitemap(mux *altshiftMux.Mux, baseUrl *url.URL) (string, error) {
 			},
 			Public: true,
 		},
-	)
+	); err != nil {
+		return "", err
+	}
 
 	return sitemapUrl.String(), nil
 }
@@ -211,7 +214,9 @@ func patchRobotsTxt(mux *altshiftMux.Mux, sitemapUrl string) error {
 		return altshiftErrors.NewWithTrace(nil_error.New("robots txt endpoint"))
 	}
 
-	mux.Add(robotsTxtEndpoint)
+	if err := addOwn(mux, robotsTxtEndpoint); err != nil {
+		return err
+	}
 
 	return nil
 }

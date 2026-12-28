@@ -6,11 +6,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/altshiftab/utils_go/pkg/errors/types/nil_error"
+	altshiftMux "github.com/altshiftab/utils_go/pkg/http/mux"
 	muxErrors "github.com/altshiftab/utils_go/pkg/http/mux/errors"
 	"github.com/altshiftab/utils_go/pkg/http/mux/types/endpoint"
 	muxResponse "github.com/altshiftab/utils_go/pkg/http/mux/types/response"
@@ -429,24 +431,62 @@ func TestServeRefusesAMuxThatIsNotOneToServe(t *testing.T) {
 
 	testCases := []struct {
 		name string
+		// prepare makes the service one that is not to be served.
+		prepare func(service *Service)
 		// serve serves the service by one of the ways it is served, the listener being one nothing
 		// else holds.
-		serve func(t *testing.T, service *Service, listener net.Listener) error
+		serve func(ctx context.Context, service *Service, listener net.Listener) error
+		// wantErr is what the refusal is; nil where it is an error made anew, matched by wantText.
+		wantErr error
+		// wantText is what the refusal says.
+		wantText string
 	}{
 		{
-			name: "serve listener",
-			serve: func(t *testing.T, service *Service, listener net.Listener) error {
-				return service.ServeListener(t.Context(), listener)
+			// Added after New has returned, as a service's owner adds its own.
+			name:    "serve listener",
+			prepare: func(service *Service) { service.Mux.Add(ungatedEndpoint()) },
+			serve: func(ctx context.Context, service *Service, listener net.Listener) error {
+				return service.ServeListener(ctx, listener)
 			},
+			wantErr: muxErrors.ErrEndpointWithoutAuthentication,
 		},
 		{
 			// On an address that is taken, so that being refused for the mux rather than for the
 			// address shows that the mux was asked before anything was listened on.
-			name: "serve context",
-			serve: func(t *testing.T, service *Service, listener net.Listener) error {
+			name:    "serve context",
+			prepare: func(service *Service) { service.Mux.Add(ungatedEndpoint()) },
+			serve: func(ctx context.Context, service *Service, listener net.Listener) error {
 				service.Server.Addr = listener.Addr().String()
-				return service.ServeContext(t.Context())
+				return service.ServeContext(ctx)
 			},
+			wantErr: muxErrors.ErrEndpointWithoutAuthentication,
+		},
+		{
+			// The owner's vhosts in the mux's place, one of them with a mux that is not one to
+			// serve: the service's own mux is, and it is not what the server serves.
+			name: "a handler of the owner's that is not one to serve",
+			prepare: func(service *Service) {
+				vhostMux := &altshiftMux.VhostMux{HostToSpecification: map[string]*altshiftMux.VhostMuxSpecification{
+					"a.example": {Mux: altshiftMux.New(ungatedEndpoint())},
+				}}
+				vhostMux.PatchHttpServer(service.Server)
+				service.Server.TLSConfig = nil
+			},
+			serve: func(ctx context.Context, service *Service, listener net.Listener) error {
+				return service.ServeListener(ctx, listener)
+			},
+			wantErr: muxErrors.ErrEndpointWithoutAuthentication,
+		},
+		{
+			name: "a handler of the owner's that is not one to serve, and no mux",
+			prepare: func(service *Service) {
+				service.Mux = nil
+				service.Server.Handler = &altshiftMux.VhostMux{}
+			},
+			serve: func(ctx context.Context, service *Service, listener net.Listener) error {
+				return service.ServeListener(ctx, listener)
+			},
+			wantText: "host to mux specification",
 		},
 	}
 
@@ -454,26 +494,37 @@ func TestServeRefusesAMuxThatIsNotOneToServe(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			// Added after New has returned, as a service's owner adds its own.
 			service, err := New(service_config.WithEndpoints(noContentEndpoint()))
 			if err != nil {
 				t.Fatalf("new: %v", err)
 			}
-			service.Mux.Add(ungatedEndpoint())
+			testCase.prepare(service)
 
 			listener := listen(t)
 			t.Cleanup(func() { _ = listener.Close() })
 
-			// Returned while the context still stands: a service that served would not return
-			// before it was cancelled.
-			err = testCase.serve(t, service, listener)
-			if !errors.Is(err, muxErrors.ErrEndpointWithoutAuthentication) {
-				t.Fatalf("got %v, want %v", err, muxErrors.ErrEndpointWithoutAuthentication)
+			// A service that served would do so until the context ended, and then return no error:
+			// the context ends by itself, so that serving shows as the wrong answer and not as a
+			// test that never returns.
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+
+			err = testCase.serve(ctx, service, listener)
+			if err == nil || !strings.Contains(err.Error(), testCase.wantText) {
+				t.Fatalf("got %v, want it to say %q", err, testCase.wantText)
+			}
+			if testCase.wantErr == nil {
+				return
+			}
+			if !errors.Is(err, testCase.wantErr) {
+				t.Fatalf("got %v, want %v", err, testCase.wantErr)
 			}
 		})
 	}
 }
 
+// A service with no mux, its server's handler being one that cannot say whether it is one to serve,
+// is asked nothing and serves.
 func TestServeWithoutAMuxAsksNothing(t *testing.T) {
 	t.Parallel()
 
@@ -482,8 +533,37 @@ func TestServeWithoutAMuxAsksNothing(t *testing.T) {
 		t.Fatalf("new: %v", err)
 	}
 	service.Mux = nil
+	service.Server.Handler = http.HandlerFunc(func(responseWriter http.ResponseWriter, _ *http.Request) {
+		_, _ = responseWriter.Write([]byte("served"))
+	})
 
-	if err := service.validate(); err != nil {
-		t.Errorf("validate: got %v, want no error", err)
+	if body, err := get(t, "http://"+serveListener(t, service)); err != nil || body != "served" {
+		t.Errorf("got %q, %v, want the handler's answer", body, err)
+	}
+}
+
+// What the service serves of its own accord and an endpoint given to it at the same path and method
+// cannot both be served: New refuses the two together, naming the endpoint, rather than leaving the
+// refusal to serving.
+func TestNewRefusesAnEndpointAtOneOfItsOwnPaths(t *testing.T) {
+	t.Parallel()
+
+	own := noContentEndpoint()
+	own.Path = "/robots.txt"
+
+	service, err := New(service_config.WithEndpoints(noContentEndpoint(), own), service_config.WithRobotsTxt(true))
+	if !errors.Is(err, muxErrors.ErrEndpointReplaced) {
+		t.Fatalf("new: got %v, want %v", err, muxErrors.ErrEndpointReplaced)
+	}
+	if !strings.Contains(err.Error(), "GET /robots.txt") {
+		t.Errorf("new: got %q, want it to name the endpoint", err)
+	}
+	if service != nil {
+		t.Error("new: got a service with an error")
+	}
+
+	// Without the option the endpoint is the owner's to serve.
+	if _, err := New(service_config.WithEndpoints(noContentEndpoint(), own)); err != nil {
+		t.Errorf("new without the option: %v", err)
 	}
 }

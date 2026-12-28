@@ -46,10 +46,13 @@ func patchSecurityTxtUrl(mux *altshiftMux.Mux, securityTxtUrl string) error {
 		return altshiftErrors.NewWithTrace(empty_error.New("security txt url"))
 	}
 
-	mux.Add(
+	if err := addOwn(
+		mux,
 		redirectEndpoint(securityTxtPath, securityTxtUrl),
 		redirectEndpoint(wellKnownSecurityTxtPath, securityTxtUrl),
-	)
+	); err != nil {
+		return err
+	}
 
 	return nil
 }
@@ -76,7 +79,8 @@ func patchSecurityTxt(mux *altshiftMux.Mux, securityTxt *altshiftHttpTypes.Secur
 	etag := altshiftHttpUtils.MakeStrongEtag(data)
 	lastModified := time.Now().UTC().Format(http.TimeFormat)
 
-	mux.Add(
+	if err := addOwn(
+		mux,
 		redirectEndpoint(securityTxtPath, wellKnownSecurityTxtPath),
 		&endpointPkg.Endpoint{
 			Path:   wellKnownSecurityTxtPath,
@@ -96,7 +100,9 @@ func patchSecurityTxt(mux *altshiftMux.Mux, securityTxt *altshiftHttpTypes.Secur
 			},
 			Public: true,
 		},
-	)
+	); err != nil {
+		return err
+	}
 
 	return nil
 }

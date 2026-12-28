@@ -549,7 +549,9 @@ func patchReporting(mux *altshiftMux.Mux, integrityPolicyEnforced bool, connecti
 		endpoints = append(endpoints, endpoint)
 	}
 
-	mux.Add(endpoints...)
+	if err := addOwn(mux, endpoints...); err != nil {
+		return err
+	}
 
 	return nil
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/altshiftab/utils_go/pkg/errors/types/empty_error"
 	"github.com/altshiftab/utils_go/pkg/errors/types/nil_error"
 	altshiftMux "github.com/altshiftab/utils_go/pkg/http/mux"
+	muxErrors "github.com/altshiftab/utils_go/pkg/http/mux/errors"
 	endpointPkg "github.com/altshiftab/utils_go/pkg/http/mux/types/endpoint"
 	"github.com/altshiftab/utils_go/pkg/http/service/service_config"
 	altshiftHttpTypes "github.com/altshiftab/utils_go/pkg/http/types"
@@ -36,17 +37,65 @@ type Service struct {
 	keyFile         string
 }
 
+// addOwn adds the endpoints the service serves of its own accord, and refuses one whose path and
+// method the mux already has an endpoint for: the owner's, given to the service beside the option
+// that has the service serve its own. Added all the same, the service's would replace the owner's,
+// and the mux's Validate would refuse to serve without saying that an option was why.
+func addOwn(mux *altshiftMux.Mux, endpoints ...*endpointPkg.Endpoint) error {
+	if mux == nil {
+		return altshiftErrors.NewWithTrace(nil_error.New("mux"))
+	}
+
+	for _, endpoint := range endpoints {
+		if endpoint == nil {
+			return altshiftErrors.NewWithTrace(nil_error.New("endpoint"))
+		}
+
+		if existing := mux.Get(endpoint.Path, endpoint.Method); existing != nil && existing != endpoint {
+			return altshiftErrors.NewWithTrace(
+				fmt.Errorf(
+					"%w: %s %s is the service's own to serve, by an option, and an endpoint given to it as well: leave one of them out",
+					muxErrors.ErrEndpointReplaced,
+					endpoint.Method,
+					endpoint.Path,
+				),
+			)
+		}
+	}
+
+	mux.Add(endpoints...)
+
+	return nil
+}
+
 // validate refuses a mux that is not one to serve: see altshiftMux.Mux.Validate. It is asked as
 // serving starts rather than by New, which returns before the service's owner has added its own
-// endpoints, and it reads the endpoints as they are then. A service with no mux, its server's
-// handler being something else, has nothing to ask.
+// endpoints, and it reads the endpoints as they are then. The server's handler is asked too where
+// it can say whether it is one to serve and is not that mux, as a VhostMux its owner put in the
+// mux's place can. A service with no mux, and a handler that cannot say, has nothing to ask.
 func (service *Service) validate() error {
-	if service.Mux == nil {
+	if service.Mux != nil {
+		if err := service.Mux.Validate(); err != nil {
+			return altshiftErrors.NewWithTrace(fmt.Errorf("mux validate: %w", err))
+		}
+	}
+
+	if service.Server == nil {
 		return nil
 	}
 
-	if err := service.Mux.Validate(); err != nil {
-		return altshiftErrors.NewWithTrace(fmt.Errorf("mux validate: %w", err))
+	handler := service.Server.Handler
+	if service.Mux != nil && handler == http.Handler(service.Mux) {
+		return nil
+	}
+
+	validator, ok := handler.(interface{ Validate() error })
+	if !ok {
+		return nil
+	}
+
+	if err := validator.Validate(); err != nil {
+		return altshiftErrors.NewWithTrace(fmt.Errorf("handler validate: %w", err))
 	}
 
 	return nil
