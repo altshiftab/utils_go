@@ -313,7 +313,11 @@ func MakeOperation(
 		Responses:   responses,
 	}
 
-	if endpoint.Public {
+	if len(hint.SecuritySchemes) != 0 {
+		for _, name := range hint.SecuritySchemes {
+			operation.Security = append(operation.Security, map[string][]string{name: {}})
+		}
+	} else if endpoint.Public {
 		// An empty requirement is how an operation says it needs nothing, overriding whatever the
 		// document requires of the rest.
 		operation.Security = []map[string][]string{}

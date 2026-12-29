@@ -27,6 +27,13 @@ var (
 	// authenticate. Documentation that cannot tell a reader how to reach an endpoint is worse than
 	// none, because it reads as though the endpoint needed nothing.
 	ErrMissingSecurityScheme = errors.New("no security scheme declared for a non-public endpoint")
+	// ErrUnknownSecurityScheme is for an operation requiring a scheme the document does not declare,
+	// which a reader could not look up.
+	ErrUnknownSecurityScheme = errors.New("security scheme not declared")
+	// ErrFragmentConflict is for a fragment claiming something the document, or another fragment,
+	// already holds: a method at a path, a schema name, a security scheme or a tag. Either would
+	// overwrite the other, and every reference would resolve to whichever won.
+	ErrFragmentConflict = errors.New("fragment conflicts with the document")
 	// ErrBinaryOutputWithOutputType is for a hint naming an output type alongside a content type
 	// whose body is bytes rather than a structure.
 	ErrBinaryOutputWithOutputType = errors.New("output type with a binary output content type")

@@ -32,8 +32,15 @@ type Config struct {
 
 	// SecuritySchemes are the ways a request may prove who is making it, by the name an operation
 	// refers to them by. Every scheme declared here is offered as an alternative on every endpoint
-	// that is not public.
+	// that is not public and names none of its own (Hint.SecuritySchemes).
 	SecuritySchemes map[string]*openapiTypes.SecurityScheme
+
+	// OperationSecuritySchemes are schemes only the endpoints naming them take: declared in the
+	// document, and offered on no other.
+	OperationSecuritySchemes map[string]*openapiTypes.SecurityScheme
+
+	// Fragments are the parts of the document no endpoint's hint can supply, merged into it.
+	Fragments []*openapiTypes.Fragment
 
 	// Tags describe the groups operations name through Hint.Tags.
 	Tags []*openapiTypes.Tag
@@ -108,6 +115,26 @@ func WithSecurityScheme(name string, scheme *openapiTypes.SecurityScheme) Option
 			config.SecuritySchemes = make(map[string]*openapiTypes.SecurityScheme)
 		}
 		config.SecuritySchemes[name] = scheme
+	}
+}
+
+// WithOperationSecurityScheme declares a scheme that only the endpoints naming it in
+// Hint.SecuritySchemes take, and that no other is documented as taking. It may be given more than
+// once.
+func WithOperationSecurityScheme(name string, scheme *openapiTypes.SecurityScheme) Option {
+	return func(config *Config) {
+		if config.OperationSecuritySchemes == nil {
+			config.OperationSecuritySchemes = make(map[string]*openapiTypes.SecurityScheme)
+		}
+		config.OperationSecuritySchemes[name] = scheme
+	}
+}
+
+// WithFragment merges a part of a document written elsewhere into the generated one. It may be given
+// more than once; a fragment claiming what the document already holds is refused.
+func WithFragment(fragment *openapiTypes.Fragment) Option {
+	return func(config *Config) {
+		config.Fragments = append(config.Fragments, fragment)
 	}
 }
 

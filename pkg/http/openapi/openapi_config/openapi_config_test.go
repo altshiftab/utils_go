@@ -86,6 +86,29 @@ func TestOptions(t *testing.T) {
 			},
 		},
 		{
+			name:   "operation security scheme",
+			option: WithOperationSecurityScheme("assertion", &openapiTypes.SecurityScheme{Type: "http"}),
+			assert: func(t *testing.T, config *Config) {
+				scheme, ok := config.OperationSecuritySchemes["assertion"]
+				if !ok || scheme.Type != "http" {
+					t.Errorf("unexpected operation security schemes: %v", config.OperationSecuritySchemes)
+				}
+				// Among the document's own it would be offered on every endpoint.
+				if len(config.SecuritySchemes) != 0 {
+					t.Errorf("the scheme is offered on every endpoint: %v", config.SecuritySchemes)
+				}
+			},
+		},
+		{
+			name:   "fragment",
+			option: WithFragment(&openapiTypes.Fragment{Tags: []*openapiTypes.Tag{{Name: "scim"}}}),
+			assert: func(t *testing.T, config *Config) {
+				if len(config.Fragments) != 1 || len(config.Fragments[0].Tags) != 1 {
+					t.Errorf("unexpected fragments: %v", config.Fragments)
+				}
+			},
+		},
+		{
 			name:   "tag",
 			option: WithTag("orders", "Everything about orders."),
 			assert: func(t *testing.T, config *Config) {

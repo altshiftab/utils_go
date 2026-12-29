@@ -78,6 +78,14 @@ type Hint struct {
 	// Tags group the operation with others in generated documentation.
 	Tags []string
 
+	// SecuritySchemes names what the operation takes as proof of who is asking, each an alternative
+	// to the others, where that is not what the document's other operations take. Unset, a public
+	// endpoint is documented as needing nothing and any other as taking the document's schemes.
+	//
+	// It is also how a public endpoint says it needs a credential after all: public means that the
+	// mux asks for no session, and the handler may still judge something the request carries.
+	SecuritySchemes []string
+
 	// Deprecated says the operation is still served but should no longer be reached for.
 	Deprecated bool
 

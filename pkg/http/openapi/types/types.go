@@ -70,8 +70,9 @@ type Operation struct {
 	Security    []map[string][]string `json:"security,omitzero"`
 }
 
-// Parameter is one input carried outside the body. Only query parameters are produced here: the mux
-// matches literal paths, so there is nothing to template and no path parameter to describe.
+// Parameter is one input carried outside the body. The generator produces query parameters alone:
+// the mux matches literal paths, so an endpoint has nothing to template. A path parameter is a
+// fragment's to describe, for a protocol served as a subtree.
 type Parameter struct {
 	Name        string         `json:"name"`
 	In          string         `json:"in"`
@@ -100,6 +101,20 @@ type Response struct {
 // pre-encoded JSON document served as-is, a COSE envelope whose plaintext is not the wire.
 type MediaType struct {
 	Schema map[string]any `json:"schema,omitzero"`
+}
+
+// Fragment is a part of a document that no endpoint's hint can supply, written by whoever serves it:
+// a protocol answered below one path, whose operations, errors and credentials are the protocol's
+// own rather than the mux's.
+//
+// Everything in it is taken as it is. Its operations state what they require, since the document's
+// default is what the endpoints take, and its schemes are declared without being added to that
+// default.
+type Fragment struct {
+	Paths           map[string]*PathItem
+	Schemas         map[string]any
+	SecuritySchemes map[string]*SecurityScheme
+	Tags            []*Tag
 }
 
 // Components holds what the document's operations refer to rather than repeat.

@@ -17,6 +17,12 @@
 // about what it takes or returns, and one serving static content is a document rather than an
 // operation.
 //
+// # What no hint can say
+//
+// A protocol served as a subtree has paths, errors and credentials of its own, which its endpoint's
+// hint has no words for. Whoever serves it writes that part of the document as a fragment, and
+// openapi_config.WithFragment merges it in.
+//
 // # Version
 //
 // The document is written against OpenAPI 3.2 by default, which is the first version with a field
@@ -29,6 +35,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -269,19 +276,43 @@ func Generate(endpoints []*endpointPkg.Endpoint, options ...openapi_config.Optio
 		schemas[BodyValidationProblemDetailSchemaName] = bodyValidationProblemDetailSchema(ComponentsRefPrefix)
 	}
 
+	securitySchemes := maps.Clone(config.SecuritySchemes)
+	for name, scheme := range config.OperationSecuritySchemes {
+		if _, ok := securitySchemes[name]; ok {
+			return nil, altshiftErrors.NewWithTrace(
+				fmt.Errorf("%w: %s, declared for every operation and for some", openapiErrors.ErrFragmentConflict, name),
+				name,
+			)
+		}
+		if securitySchemes == nil {
+			securitySchemes = make(map[string]*openapiTypes.SecurityScheme)
+		}
+		securitySchemes[name] = scheme
+	}
+
 	document := &openapiTypes.Document{
 		Openapi:    config.Version,
 		Info:       info,
 		Servers:    config.Servers,
 		Paths:      paths,
 		Tags:       config.Tags,
-		Components: &openapiTypes.Components{Schemas: schemas, SecuritySchemes: config.SecuritySchemes},
+		Components: &openapiTypes.Components{Schemas: schemas, SecuritySchemes: securitySchemes},
 	}
 
 	// What the document requires by default, which a public operation overrides with a requirement
 	// of nothing.
 	for _, name := range securitySchemeNames {
 		document.Security = append(document.Security, map[string][]string{name: {}})
+	}
+
+	for _, fragment := range config.Fragments {
+		if err := mergeFragment(document, fragment, operationIds); err != nil {
+			return nil, fmt.Errorf("merge fragment: %w", err)
+		}
+	}
+
+	if err := checkSecurity(document); err != nil {
+		return nil, fmt.Errorf("check security: %w", err)
 	}
 
 	return document, nil

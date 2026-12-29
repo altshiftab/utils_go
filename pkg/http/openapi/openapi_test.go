@@ -3,6 +3,7 @@ package openapi
 import (
 	"encoding/json/v2"
 	"errors"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -283,7 +284,7 @@ func TestGenerateOperationShapes(t *testing.T) {
 				operation := operationOf(t, document, "/api/order/complete", http.MethodPost)
 
 				if _, ok := operation.Responses["204"]; !ok {
-					t.Errorf("expected a 204, got %v", slices.Sorted(maps(operation.Responses)))
+					t.Errorf("expected a 204, got %v", slices.Sorted(maps.Keys(operation.Responses)))
 				}
 				if _, ok := operation.Responses["200"]; ok {
 					t.Error("an endpoint with no output was documented as answering 200")
@@ -306,7 +307,7 @@ func TestGenerateOperationShapes(t *testing.T) {
 				operation := operationOf(t, document, "/api/person-order", http.MethodPost)
 
 				if _, ok := operation.Responses["201"]; !ok {
-					t.Errorf("expected a 201, got %v", slices.Sorted(maps(operation.Responses)))
+					t.Errorf("expected a 201, got %v", slices.Sorted(maps.Keys(operation.Responses)))
 				}
 			},
 		},
@@ -323,17 +324,6 @@ func TestGenerateOperationShapes(t *testing.T) {
 
 			testCase.assert(t, document)
 		})
-	}
-}
-
-// maps is a small iterator over a map's keys, for reporting what a document holds.
-func maps[V any](m map[string]V) func(func(string) bool) {
-	return func(yield func(string) bool) {
-		for key := range m {
-			if !yield(key) {
-				return
-			}
-		}
 	}
 }
 
@@ -571,7 +561,7 @@ func TestGenerateWithNothingOptedIn(t *testing.T) {
 	}
 
 	if len(document.Paths) != 0 {
-		t.Errorf("expected no operations, got %v", slices.Sorted(maps(document.Paths)))
+		t.Errorf("expected no operations, got %v", slices.Sorted(maps.Keys(document.Paths)))
 	}
 
 	if _, ok := document.Components.Schemas["TestOrder"]; ok {
