@@ -21,6 +21,10 @@ import (
 	"github.com/altshiftab/utils_go/pkg/cloud/gws/drive/list_files_config"
 	"github.com/altshiftab/utils_go/pkg/cloud/gws/drive/types/file"
 	"github.com/altshiftab/utils_go/pkg/cloud/gws/drive/update_file_config"
+	altshiftContext "github.com/altshiftab/utils_go/pkg/context"
+	"github.com/altshiftab/utils_go/pkg/http/types/http_context_extractor"
+	"github.com/altshiftab/utils_go/pkg/log/http_logger"
+	"github.com/altshiftab/utils_go/pkg/log/http_logger/http_logger_config"
 )
 
 // TestFileRequests checks that each call asks Drive what it should -- method, path, query and body -- and reads back
@@ -386,6 +390,8 @@ func TestResumableUpload(t *testing.T) {
 				if err != nil {
 					t.Errorf("read body: %v", err)
 				}
+				// Google's upload servers repeat the upload's id in a header of its own.
+				w.Header().Set("X-GUploader-UploadID", sessionSecret)
 				if r.URL.Path == "/session" {
 					sent++
 					if r.Method != http.MethodPut || r.URL.Query().Get("upload_id") != sessionSecret {
@@ -434,8 +440,16 @@ func TestResumableUpload(t *testing.T) {
 			if testCase.wantErr != nil && !errors.Is(err, testCase.wantErr) {
 				t.Errorf("err = %v, want %v", err, testCase.wantErr)
 			}
-			if err != nil && strings.Contains(err.Error(), sessionSecret) {
-				t.Errorf("the error names the upload's address: %v", err)
+			if err != nil {
+				// As a logger that masks nothing writes it.
+				var logged bytes.Buffer
+				http_logger.New(
+					http_logger_config.WithWriter(&logged),
+					http_logger_config.WithHttpContextExtractor(http_context_extractor.New()),
+				).ErrorContext(altshiftContext.WithError(context.Background(), err), "The upload failed.")
+				if written := logged.String(); written == "" || strings.Contains(written, sessionSecret) {
+					t.Errorf("the error is logged with the upload's address: %s", written)
+				}
 			}
 			if err == nil && (made == nil || made.Id != "f9") {
 				t.Errorf("made = %v", made)

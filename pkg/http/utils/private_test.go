@@ -187,10 +187,15 @@ func TestFetch_PrivateDebugLog(t *testing.T) {
 		querySentinel    = sentinel + "-query"
 		requestSentinel  = sentinel + "-request"
 		responseSentinel = sentinel + "-response"
+		locationSentinel = sentinel + "-location"
+		uploadSentinel   = sentinel + "-upload"
 	)
 
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
+		// As Google's upload servers answer.
+		writer.Header().Set("Location", "https://uploads.example.test/upload?upload_id="+locationSentinel)
+		writer.Header().Set("X-GUploader-UploadID", uploadSentinel)
 		if strings.HasPrefix(request.URL.Path, "/refused") {
 			writer.WriteHeader(http.StatusForbidden)
 		}
@@ -219,14 +224,14 @@ func TestFetch_PrivateDebugLog(t *testing.T) {
 			name:        "public",
 			url:         server.URL + "/search",
 			wantLogged:  []string{`"status_code":200`, `"/search"`},
-			wantWritten: []string{querySentinel, requestSentinel, responseSentinel},
+			wantWritten: []string{querySentinel, requestSentinel, responseSentinel, locationSentinel, uploadSentinel},
 		},
-		{name: "private", url: server.URL + "/search", private: true, wantLogged: []string{`"status_code":200`, `"/search"`}},
+		{name: "private", url: server.URL + "/search", private: true, wantLogged: []string{`"status_code":200`, `"/search"`, `Location: https://uploads.example.test/upload\r\n`}},
 		{
 			name:        "public, refused",
 			url:         server.URL + "/refused",
 			wantLogged:  []string{`"status_code":403`, `"/refused"`},
-			wantWritten: []string{querySentinel, requestSentinel, responseSentinel},
+			wantWritten: []string{querySentinel, requestSentinel, responseSentinel, locationSentinel, uploadSentinel},
 			wantErr:     true,
 		},
 		{name: "private, refused", url: server.URL + "/refused", private: true, wantLogged: []string{`"status_code":403`, `"/refused"`}, wantErr: true},

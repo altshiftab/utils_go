@@ -91,8 +91,8 @@ func SendJson[T any, B any](
 }
 
 // SendJsonForLocation performs a request with the given method and JSON body
-// and returns the address its answer names in the Location header, ignoring the
-// response body: where an upload it opened is sent.
+// and returns the address its answer names in the Location header: where an
+// upload it opened is sent. A body the answer has is JSON, and is ignored.
 func SendJsonForLocation[B any](
 	ctx context.Context,
 	method string,

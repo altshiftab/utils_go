@@ -276,8 +276,48 @@ func fetch(ctx context.Context, request *http.Request, fetchConfig *fetch_config
 	return response, responseBodyData, nil
 }
 
+// uploadIdHeaders are the response headers in which Google's upload servers repeat the id of the upload sent to, which
+// with its address is all it takes to send to it.
+var uploadIdHeaders = []string{"X-Guploader-Uploadid", "X-Goog-Upload-Url", "X-Goog-Upload-Control-Url"}
+
+// locationHeaders are the response headers whose value is a URL.
+var locationHeaders = []string{"Location", "Content-Location"}
+
+// withoutQuery removes from the URL what may be private or a credential: its query, its fragment and its user.
+func withoutQuery(u *url.URL) {
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	u.RawFragment = ""
+	u.User = nil
+}
+
+// privateResponseHeader is a copy of a private exchange's response headers for the log: the URLs in it without their
+// queries, as the request's own is, since the address of an upload opened is a credential by its query; and without the
+// headers that give an upload's id by itself.
+func privateResponseHeader(header http.Header) http.Header {
+	private := header.Clone()
+	for _, name := range uploadIdHeaders {
+		private.Del(name)
+	}
+	for _, name := range locationHeaders {
+		values := private.Values(name)
+		for index, value := range values {
+			location, err := url.Parse(value)
+			if err != nil || location == nil {
+				values[index] = ""
+				continue
+			}
+			withoutQuery(location)
+			values[index] = location.String()
+		}
+	}
+	return private
+}
+
 // privateHttpContext is what an error from a private exchange carries of it: the request without its body, the URL
-// without its query, and the response without its body unless it is a refusal. A refusal's body is the API's account
+// without its query, and the response without its body unless it is a refusal, its headers as privateResponseHeader
+// has them. A refusal's body is the API's account
 // of it, which a caller reads to tell one refusal from another, a scope not granted from a permission denied; the
 // context it goes in is marked for logging without bodies, so it is the caller's alone. A success's body, which a
 // failure to decode it would otherwise carry, is the content itself. The request is a copy, so the one in flight is
@@ -299,11 +339,7 @@ func privateHttpContext(httpContext *altshiftHttpTypes.HttpContext) *altshiftHtt
 		privateRequest.Body = nil
 		privateRequest.GetBody = nil
 		if requestUrl := privateRequest.URL; requestUrl != nil {
-			requestUrl.RawQuery = ""
-			requestUrl.ForceQuery = false
-			requestUrl.Fragment = ""
-			requestUrl.RawFragment = ""
-			requestUrl.User = nil
+			withoutQuery(requestUrl)
 		}
 		private.Request = privateRequest
 	}
@@ -314,7 +350,7 @@ func privateHttpContext(httpContext *altshiftHttpTypes.HttpContext) *altshiftHtt
 			Proto:         response.Proto,
 			ProtoMajor:    response.ProtoMajor,
 			ProtoMinor:    response.ProtoMinor,
-			Header:        response.Header.Clone(),
+			Header:        privateResponseHeader(response.Header),
 			ContentLength: response.ContentLength,
 			Request:       private.Request,
 		}
