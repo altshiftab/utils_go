@@ -8,7 +8,9 @@ package rest
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 
 	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
@@ -16,6 +18,9 @@ import (
 	"github.com/altshiftab/utils_go/pkg/http/types/fetch_config"
 	altshiftHttpUtils "github.com/altshiftab/utils_go/pkg/http/utils"
 )
+
+// ErrNoLocation is an answer that names no address, or none that can be read, where one was to be.
+var ErrNoLocation = errors.New("no location in the response")
 
 // private is the caller's options after fetch_config.WithPrivate, so that a caller could still say otherwise.
 func private(options []fetch_config.Option) []fetch_config.Option {
@@ -83,6 +88,38 @@ func SendJson[T any, B any](
 	}
 
 	return value, nil
+}
+
+// SendJsonForLocation performs a request with the given method and JSON body
+// and returns the address its answer names in the Location header, ignoring the
+// response body: where an upload it opened is sent.
+func SendJsonForLocation[B any](
+	ctx context.Context,
+	method string,
+	urlString string,
+	body B,
+	options []fetch_config.Option,
+) (*url.URL, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("context err: %w", err)
+	}
+
+	options = append(slices.Clip(options), fetch_config.WithMethod(method))
+	response, _, err := altshiftHttpUtils.FetchJsonWithBody[*struct{}](ctx, urlString, body, private(options)...)
+	if err != nil {
+		return nil, altshiftErrors.New(fmt.Errorf("fetch json with body: %w", err), withoutQuery(urlString))
+	}
+	if response == nil {
+		return nil, altshiftErrors.NewWithTrace(nil_error.New("response"))
+	}
+
+	// The error of an address that does not parse would name it, and it may carry a credential.
+	location, err := response.Location()
+	if err != nil || location == nil {
+		return nil, altshiftErrors.NewWithTrace(ErrNoLocation, withoutQuery(urlString))
+	}
+
+	return location, nil
 }
 
 // SendBytes performs a request with the given method and a raw body of the

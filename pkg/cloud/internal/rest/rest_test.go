@@ -336,6 +336,10 @@ func TestHelpers_Private(t *testing.T) {
 		{name: "Do", call: func(ctx context.Context) error {
 			return Do(ctx, http.MethodDelete, urlString, own(server))
 		}},
+		{name: "SendJsonForLocation", call: func(ctx context.Context) error {
+			_, err := SendJsonForLocation(ctx, http.MethodPost, urlString, body, own(server))
+			return err
+		}},
 		{name: "DoWithBody", call: func(ctx context.Context) error {
 			return DoWithBody(ctx, http.MethodPost, urlString, body, own(server))
 		}},
@@ -390,6 +394,50 @@ func TestWithoutQuery(t *testing.T) {
 			t.Parallel()
 			if got := withoutQuery(testCase.raw); got != testCase.want {
 				t.Errorf("withoutQuery(%q) = %q, want %q", testCase.raw, got, testCase.want)
+			}
+		})
+	}
+}
+
+// TestSendJsonForLocation checks that the address an answer names is given, and that one that cannot be read is an
+// error that does not repeat it.
+func TestSendJsonForLocation(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		location string
+		want     string
+		wantErr  error
+	}{
+		{name: "an address", location: "https://uploads.example.test/x?upload_id=1", want: "https://uploads.example.test/x?upload_id=1"},
+		{name: "none", wantErr: ErrNoLocation},
+		{name: "not an address", location: "https://uploads.example.test/%zz?upload_id=" + privateSentinel, wantErr: ErrNoLocation},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			server := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost {
+					t.Errorf("method = %s, want POST", r.Method)
+				}
+				if testCase.location != "" {
+					w.Header().Set("Location", testCase.location)
+				}
+			})
+			got, err := SendJsonForLocation(context.Background(), http.MethodPost, server.URL, &testValue{Name: "a"}, own(server))
+			if !errors.Is(err, testCase.wantErr) {
+				t.Fatalf("err = %v, want %v", err, testCase.wantErr)
+			}
+			if err != nil {
+				if strings.Contains(loggedError(t, err), privateSentinel) {
+					t.Errorf("the error repeats the address: %v", err)
+				}
+				return
+			}
+			if got.String() != testCase.want {
+				t.Errorf("location = %s, want %s", got, testCase.want)
 			}
 		})
 	}

@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -23,16 +25,34 @@ import (
 	"github.com/altshiftab/utils_go/pkg/cloud/gws/drive/types/about"
 	"github.com/altshiftab/utils_go/pkg/cloud/gws/drive/types/file"
 	"github.com/altshiftab/utils_go/pkg/cloud/gws/drive/types/file_list"
+	"github.com/altshiftab/utils_go/pkg/cloud/gws/drive/types/generated_ids"
 	"github.com/altshiftab/utils_go/pkg/cloud/gws/drive/update_file_config"
 )
 
 // MaxSimpleUploadBytes is the most content a create or an update sends in one
-// request, which is what Drive takes that way; more goes by a resumable upload,
-// which this client does not make.
+// request, which is what Drive takes that way; more goes by a resumable upload:
+// one request opens it, and another sends the content whole.
 const MaxSimpleUploadBytes = 5 * 1024 * 1024
 
+const (
+	// filesSegment begins the path of every call on files.
+	filesSegment = "files"
+	// fieldsParameter names the fields an answer is to have.
+	fieldsParameter   = "fields"
+	contentTypeHeader = "Content-Type"
+)
+
+// maxGeneratedIds is the most ids Drive gives at once.
+const maxGeneratedIds = 1000
+
+// ErrUploadUrl is a resumable upload Drive opened at an address that is not its own.
+var ErrUploadUrl = errors.New("the upload is not at the address content is sent to")
+
+// ErrGeneratedIds is an answer with another number of ids than asked for.
+var ErrGeneratedIds = errors.New("not the number of ids asked for")
+
 func filePath(fileId string) []string {
-	return []string{"files", fileId}
+	return []string{filesSegment, fileId}
 }
 
 func (c *Client) uploadUrlString(query url.Values, segments ...string) string {
@@ -43,7 +63,7 @@ func (c *Client) uploadUrlString(query url.Values, segments ...string) string {
 func (c *Client) fieldsQuery(fields string) url.Values {
 	query := c.newQuery()
 	if fields != "" {
-		query.Set("fields", fields)
+		query.Set(fieldsParameter, fields)
 	}
 	return query
 }
@@ -75,7 +95,7 @@ func (c *Client) ListFilesPage(ctx context.Context, options ...list_files_config
 
 	return rest.GetJson[file_list.FileList](
 		ctx,
-		c.urlString(query, "files"),
+		c.urlString(query, filesSegment),
 		c.fetchOptions(listFilesConfig.FetchOptions),
 	)
 }
@@ -97,7 +117,7 @@ func (c *Client) GetFile(ctx context.Context, fileId string, options ...get_file
 
 // GetAbout is what Drive says of the user the request is made as: their name and address, as Drive shows them.
 func (c *Client) GetAbout(ctx context.Context, options ...fetch_config.Option) (*about.About, error) {
-	return rest.GetJson[about.About](ctx, c.urlString(url.Values{"fields": {"user(displayName,emailAddress)"}}, "about"), c.fetchOptions(options))
+	return rest.GetJson[about.About](ctx, c.urlString(url.Values{fieldsParameter: {"user(displayName,emailAddress)"}}, "about"), c.fetchOptions(options))
 }
 
 // DownloadFile retrieves a file's content, with the content type Drive serves it
@@ -151,7 +171,7 @@ func multipartBody(f *file.File, content []byte, contentType string) ([]byte, st
 	var buffer bytes.Buffer
 	writer := multipart.NewWriter(&buffer)
 
-	metadataPart, err := writer.CreatePart(textproto.MIMEHeader{"Content-Type": {"application/json; charset=UTF-8"}})
+	metadataPart, err := writer.CreatePart(textproto.MIMEHeader{contentTypeHeader: {"application/json; charset=UTF-8"}})
 	if err != nil {
 		return nil, "", altshiftErrors.NewWithTrace(fmt.Errorf("multipart writer create part (metadata): %w", err))
 	}
@@ -159,7 +179,7 @@ func multipartBody(f *file.File, content []byte, contentType string) ([]byte, st
 		return nil, "", altshiftErrors.NewWithTrace(fmt.Errorf("multipart part write (metadata): %w", err))
 	}
 
-	contentPart, err := writer.CreatePart(textproto.MIMEHeader{"Content-Type": {contentType}})
+	contentPart, err := writer.CreatePart(textproto.MIMEHeader{contentTypeHeader: {contentType}})
 	if err != nil {
 		return nil, "", altshiftErrors.NewWithTrace(fmt.Errorf("multipart writer create part (content): %w", err), contentType)
 	}
@@ -174,19 +194,58 @@ func multipartBody(f *file.File, content []byte, contentType string) ([]byte, st
 	return buffer.Bytes(), "multipart/related; boundary=" + writer.Boundary(), nil
 }
 
-// checkContent refuses content this client cannot send: none at all is the
-// metadata-only call's to make, and more than a simple upload takes is refused
-// by Drive.
-func checkContent(content []byte, contentType string) error {
-	if len(content) > MaxSimpleUploadBytes {
-		return altshiftErrors.NewWithTrace(
-			fmt.Errorf("%w: content of %d bytes, more than %d", altshiftErrors.ErrValidationError, len(content), MaxSimpleUploadBytes),
+// uploadResumable sends content larger than a simple upload takes: the metadata
+// opens an upload, whose address Drive answers with, and the content is sent
+// there whole. The address is a credential of its own for the week an upload
+// may stay open, so it is neither returned nor named in an error.
+func (c *Client) uploadResumable(
+	ctx context.Context,
+	method string,
+	query url.Values,
+	segments []string,
+	f *file.File,
+	content []byte,
+	contentType string,
+	options []fetch_config.Option,
+) (*file.File, error) {
+	query.Set("uploadType", "resumable")
+	opening := append(slices.Clip(c.fetchOptions(options)), fetch_config.WithHeaders(map[string]string{
+		contentTypeHeader:         "application/json; charset=UTF-8",
+		"X-Upload-Content-Type":   contentType,
+		"X-Upload-Content-Length": strconv.Itoa(len(content)),
+	}))
+	location, err := rest.SendJsonForLocation(ctx, method, c.uploadUrlString(query, segments...), f, opening)
+	if err != nil {
+		return nil, fmt.Errorf("open upload: %w", err)
+	}
+	// The content goes with the caller's authorization, which is Drive's alone.
+	if location.Scheme != c.uploadBaseUrl.Scheme || location.Host != c.uploadBaseUrl.Host {
+		return nil, altshiftErrors.NewWithTrace(ErrUploadUrl, location.Scheme, location.Host)
+	}
+
+	return rest.SendBytes[file.File](ctx, http.MethodPut, location.String(), content, contentType, c.fetchOptions(options))
+}
+
+// GenerateFileIds is ids for files not made yet, for CreateFile to be given. A
+// file is made once with one: made again, Drive refuses it with 409 Conflict,
+// whoever asks, so that a creation tried again makes no second file. A Doc, a
+// Sheet or another of Drive's own kinds cannot be made with one.
+func (c *Client) GenerateFileIds(ctx context.Context, count int, options ...fetch_config.Option) ([]string, error) {
+	if count < 1 || count > maxGeneratedIds {
+		return nil, altshiftErrors.NewWithTrace(
+			fmt.Errorf("%w: %d ids, not from 1 to %d", altshiftErrors.ErrValidationError, count, maxGeneratedIds),
 		)
 	}
-	if contentType == "" {
-		return altshiftErrors.NewWithTrace(empty_error.New("content type"))
+
+	query := url.Values{"count": {strconv.Itoa(count)}, "space": {"drive"}, "type": {"files"}, fieldsParameter: {"ids"}}
+	generated, err := rest.GetJson[generated_ids.GeneratedIds](ctx, c.urlString(query, filesSegment, "generateIds"), c.fetchOptions(options))
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	if len(generated.Ids) != count {
+		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("%w: %d ids", ErrGeneratedIds, len(generated.Ids)), count)
+	}
+	return generated.Ids, nil
 }
 
 // CreateFile creates a file from its metadata, and its content when content is
@@ -195,6 +254,8 @@ func checkContent(content []byte, contentType string) error {
 //
 // A MimeType of one of Drive's own kinds with content of another converts the
 // content: text/plain or text/html made a Doc, text/csv a Sheet.
+//
+// An Id is one GenerateFileIds gave, which makes one file and no more.
 func (c *Client) CreateFile(
 	ctx context.Context,
 	f *file.File,
@@ -216,14 +277,19 @@ func (c *Client) CreateFile(
 		return rest.SendJson[file.File](
 			ctx,
 			http.MethodPost,
-			c.urlString(query, "files"),
+			c.urlString(query, filesSegment),
 			f,
 			c.fetchOptions(getFileConfig.FetchOptions),
 		)
 	}
 
-	if err := checkContent(content, contentType); err != nil {
-		return nil, err
+	if contentType == "" {
+		return nil, altshiftErrors.NewWithTrace(empty_error.New("content type"))
+	}
+	if len(content) > MaxSimpleUploadBytes {
+		return c.uploadResumable(
+			ctx, http.MethodPost, query, []string{filesSegment}, f, content, contentType, getFileConfig.FetchOptions,
+		)
 	}
 	body, bodyContentType, err := multipartBody(f, content, contentType)
 	if err != nil {
@@ -234,7 +300,7 @@ func (c *Client) CreateFile(
 	return rest.SendBytes[file.File](
 		ctx,
 		http.MethodPost,
-		c.uploadUrlString(query, "files"),
+		c.uploadUrlString(query, filesSegment),
 		body,
 		bodyContentType,
 		c.fetchOptions(getFileConfig.FetchOptions),
@@ -297,12 +363,17 @@ func (c *Client) UpdateFileContent(
 	if content == nil {
 		return nil, altshiftErrors.NewWithTrace(nil_error.New("content"))
 	}
-	if err := checkContent(content, contentType); err != nil {
-		return nil, err
+	if contentType == "" {
+		return nil, altshiftErrors.NewWithTrace(empty_error.New("content type"))
 	}
 
 	updateFileConfig := update_file_config.New(options...)
 	query := c.updateQuery(updateFileConfig)
+	if len(content) > MaxSimpleUploadBytes {
+		return c.uploadResumable(
+			ctx, http.MethodPatch, query, filePath(fileId), &file.File{}, content, contentType, updateFileConfig.FetchOptions,
+		)
+	}
 	query.Set("uploadType", "media")
 
 	return rest.SendBytes[file.File](

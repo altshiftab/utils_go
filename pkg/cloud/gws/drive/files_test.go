@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"io"
 	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -335,6 +338,150 @@ func TestCreateFileWithContent(t *testing.T) {
 	}
 }
 
+// TestResumableUpload checks that content larger than a simple upload takes opens an upload with the metadata and is
+// sent whole to the address Drive answers with, and that it is sent nowhere else.
+func TestResumableUpload(t *testing.T) {
+	t.Parallel()
+
+	const sessionSecret = "SENTINEL-UPLOAD-7c1e"
+	large := bytes.Repeat([]byte("0123456789abcdef"), MaxSimpleUploadBytes/16+1)
+	create := func(client *Client) (*file.File, error) {
+		return client.CreateFile(
+			context.Background(), &file.File{Id: "f9", Name: "a.pdf", Parents: []string{"p1"}}, large, "application/pdf",
+			get_file_config.WithFields("id"),
+		)
+	}
+	update := func(client *Client) (*file.File, error) {
+		return client.UpdateFileContent(context.Background(), "f9", large, "application/pdf")
+	}
+
+	testCases := []struct {
+		name string
+		call func(client *Client) (*file.File, error)
+		// location is the address the upload is opened at, the server's own unless given; "-" is none.
+		location     string
+		openStatus   int
+		sendStatus   int
+		wantMethod   string
+		wantPath     string
+		wantMetadata string
+		wantSent     bool
+		wantErr      error
+		wantFailure  bool
+	}{
+		{name: "create", call: create, wantMethod: http.MethodPost, wantPath: "/upload/drive/v3/files", wantMetadata: `{"id":"f9","name":"a.pdf","parents":["p1"]}`, wantSent: true},
+		{name: "update", call: update, wantMethod: http.MethodPatch, wantPath: "/upload/drive/v3/files/f9", wantMetadata: `{}`, wantSent: true},
+		{name: "refused", call: create, openStatus: http.StatusConflict, wantMethod: http.MethodPost, wantPath: "/upload/drive/v3/files", wantMetadata: `{"id":"f9","name":"a.pdf","parents":["p1"]}`, wantFailure: true},
+		{name: "the content refused", call: create, sendStatus: http.StatusInternalServerError, wantMethod: http.MethodPost, wantPath: "/upload/drive/v3/files", wantMetadata: `{"id":"f9","name":"a.pdf","parents":["p1"]}`, wantSent: true, wantFailure: true},
+		{name: "another host", call: create, location: "http://uploads.example.test/x?upload_id=" + sessionSecret, wantMethod: http.MethodPost, wantPath: "/upload/drive/v3/files", wantMetadata: `{"id":"f9","name":"a.pdf","parents":["p1"]}`, wantErr: ErrUploadUrl},
+		{name: "no address", call: create, location: "-", wantMethod: http.MethodPost, wantPath: "/upload/drive/v3/files", wantMetadata: `{"id":"f9","name":"a.pdf","parents":["p1"]}`, wantFailure: true},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			opened, sent := 0, 0
+			client := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Errorf("read body: %v", err)
+				}
+				if r.URL.Path == "/session" {
+					sent++
+					if r.Method != http.MethodPut || r.URL.Query().Get("upload_id") != sessionSecret {
+						t.Errorf("sent with %s to %s", r.Method, r.URL)
+					}
+					if !bytes.Equal(body, large) || r.Header.Get("Content-Type") != "application/pdf" {
+						t.Errorf("sent %d bytes of %q", len(body), r.Header.Get("Content-Type"))
+					}
+					w.Header().Set("Content-Type", "application/json")
+					if testCase.sendStatus != 0 {
+						w.WriteHeader(testCase.sendStatus)
+					}
+					_, _ = io.WriteString(w, `{"id":"f9"}`)
+					return
+				}
+
+				opened++
+				if r.Method != testCase.wantMethod || r.URL.Path != testCase.wantPath || r.URL.Query().Get("uploadType") != "resumable" {
+					t.Errorf("opened with %s %s", r.Method, r.URL)
+				}
+				if string(body) != testCase.wantMetadata {
+					t.Errorf("metadata = %s, want %s", body, testCase.wantMetadata)
+				}
+				if got := r.Header.Get("X-Upload-Content-Type"); got != "application/pdf" {
+					t.Errorf("X-Upload-Content-Type = %q", got)
+				}
+				if got := r.Header.Get("X-Upload-Content-Length"); got != strconv.Itoa(len(large)) {
+					t.Errorf("X-Upload-Content-Length = %q", got)
+				}
+				switch testCase.location {
+				case "":
+					w.Header().Set("Location", "http://"+r.Host+"/session?upload_id="+sessionSecret)
+				case "-":
+				default:
+					w.Header().Set("Location", testCase.location)
+				}
+				if testCase.openStatus != 0 {
+					w.WriteHeader(testCase.openStatus)
+				}
+			})
+
+			made, err := testCase.call(client)
+			if wantFailure := testCase.wantFailure || testCase.wantErr != nil; (err != nil) != wantFailure {
+				t.Fatalf("err = %v, want one: %t", err, wantFailure)
+			}
+			if testCase.wantErr != nil && !errors.Is(err, testCase.wantErr) {
+				t.Errorf("err = %v, want %v", err, testCase.wantErr)
+			}
+			if err != nil && strings.Contains(err.Error(), sessionSecret) {
+				t.Errorf("the error names the upload's address: %v", err)
+			}
+			if err == nil && (made == nil || made.Id != "f9") {
+				t.Errorf("made = %v", made)
+			}
+			if opened != 1 || (sent == 1) != testCase.wantSent {
+				t.Errorf("opened %d times, sent %d", opened, sent)
+			}
+		})
+	}
+}
+
+func TestGenerateFileIds(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		count    int
+		response string
+		want     []string
+		wantErr  error
+	}{
+		{name: "two", count: 2, response: `{"kind":"drive#generatedIds","space":"drive","ids":["i1","i2"]}`, want: []string{"i1", "i2"}},
+		{name: "fewer than asked for", count: 1, response: `{"ids":[]}`, wantErr: ErrGeneratedIds},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			client := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/drive/v3/files/generateIds" {
+					t.Errorf("asked with %s %s", r.Method, r.URL.Path)
+				}
+				if got := r.URL.Query(); got.Get("count") != strconv.Itoa(testCase.count) || got.Get("type") != "files" {
+					t.Errorf("query = %v", got)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, testCase.response)
+			})
+			got, err := client.GenerateFileIds(context.Background(), testCase.count)
+			if !errors.Is(err, testCase.wantErr) || !slices.Equal(got, testCase.want) {
+				t.Errorf("got %v, %v; want %v, %v", got, err, testCase.want, testCase.wantErr)
+			}
+		})
+	}
+}
+
 // TestFileArgumentErrors checks that a call missing what it needs is refused before anything is asked of Drive.
 func TestFileArgumentErrors(t *testing.T) {
 	t.Parallel()
@@ -343,7 +490,6 @@ func TestFileArgumentErrors(t *testing.T) {
 		t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 	})
 	ctx := context.Background()
-	tooLarge := make([]byte, MaxSimpleUploadBytes+1)
 
 	testCases := []struct {
 		name string
@@ -360,13 +506,8 @@ func TestFileArgumentErrors(t *testing.T) {
 			name: "create, content with no type",
 			call: func() error { _, err := client.CreateFile(ctx, &file.File{Name: "a"}, []byte("x"), ""); return err },
 		},
-		{
-			name: "create, content too large",
-			call: func() error {
-				_, err := client.CreateFile(ctx, &file.File{Name: "a"}, tooLarge, "application/octet-stream")
-				return err
-			},
-		},
+		{name: "generate ids, none", call: func() error { _, err := client.GenerateFileIds(ctx, 0); return err }},
+		{name: "generate ids, too many", call: func() error { _, err := client.GenerateFileIds(ctx, 1001); return err }},
 		{name: "update, empty id", call: func() error { _, err := client.UpdateFile(ctx, "", &file.File{}); return err }},
 		{name: "update, nil file", call: func() error { _, err := client.UpdateFile(ctx, "f1", nil); return err }},
 		{
@@ -374,8 +515,8 @@ func TestFileArgumentErrors(t *testing.T) {
 			call: func() error { _, err := client.UpdateFileContent(ctx, "f1", nil, "text/plain"); return err },
 		},
 		{
-			name: "update content, too large",
-			call: func() error { _, err := client.UpdateFileContent(ctx, "f1", tooLarge, "text/plain"); return err },
+			name: "update content with no type",
+			call: func() error { _, err := client.UpdateFileContent(ctx, "f1", []byte("x"), ""); return err },
 		},
 		{name: "copy, empty id", call: func() error { _, err := client.CopyFile(ctx, "", nil); return err }},
 		{name: "delete, empty id", call: func() error { return client.DeleteFile(ctx, "") }},

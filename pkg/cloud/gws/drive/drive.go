@@ -76,7 +76,7 @@ const (
 // permissionQuery is the query of a call answering with one permission.
 func (c *Client) permissionQuery() url.Values {
 	query := c.newQuery()
-	query.Set("fields", permissionFields)
+	query.Set(fieldsParameter, permissionFields)
 	return query
 }
 
@@ -172,7 +172,7 @@ func (c *Client) ListPermissions(
 		ctx,
 		func(pageToken string) string {
 			query := c.newQuery()
-			query.Set("fields", permissionListFields)
+			query.Set(fieldsParameter, permissionListFields)
 			if pageToken != "" {
 				query.Set("pageToken", pageToken)
 			}

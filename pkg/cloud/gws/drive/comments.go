@@ -37,7 +37,7 @@ func (c *Client) ListCommentsPage(
 		fields = commentFields
 	}
 	// Not the shared query: a listing of comments takes no supportsAllDrives, as it reaches a file by its id alone.
-	query := url.Values{"fields": {fields}}
+	query := url.Values{fieldsParameter: {fields}}
 	if listCommentsConfig.PageSize > 0 {
 		query.Set("pageSize", strconv.Itoa(listCommentsConfig.PageSize))
 	}
