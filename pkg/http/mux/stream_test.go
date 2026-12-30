@@ -401,7 +401,13 @@ func TestMux_StreamLeftIsNotAServerError(t *testing.T) {
 			defer func() { _ = response.Body.Close() }()
 
 			<-first
-			cancel()
+
+			// Only a client that leaves cancels before the stream is over: cancelled while the source fails, its
+			// failure would be taken for the client's leaving.
+			if leaves {
+				cancel()
+			}
+
 			<-served
 
 			if isError := strings.Contains(buffer.String(), `"level":"ERROR"`); isError == leaves {
