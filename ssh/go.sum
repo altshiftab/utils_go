@@ -1,5 +1,5 @@
-github.com/altshiftab/utils_go v1.173.0 h1:OKNvamM17oa1T9QY2jj2ilOp0tUuoBBPFd23b6Im45c=
-github.com/altshiftab/utils_go v1.173.0/go.mod h1:lNBqVAWMIhIISNz0pOQnsqRsCPg6S50Q62GH6slGBOk=
+github.com/altshiftab/utils_go v1.174.0 h1:JAuKzP+Vf7QnxNVH3dwnh3QeUU4ZGj6fJM28xbtX+/M=
+github.com/altshiftab/utils_go v1.174.0/go.mod h1:lNBqVAWMIhIISNz0pOQnsqRsCPg6S50Q62GH6slGBOk=
 golang.org/x/crypto v0.62.0 h1:fnfBGeDTM7ALeYoo88VbAksoKfWscObCOiUvImAbwZo=
 golang.org/x/crypto v0.62.0/go.mod h1:qywgRrkk8CUzHAezvsBJWGQjrBXHTAgebh8POubonFg=
 golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=

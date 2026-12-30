@@ -3,7 +3,7 @@ module github.com/altshiftab/utils_go/ssh
 go 1.27
 
 require (
-	github.com/altshiftab/utils_go v1.173.0
+	github.com/altshiftab/utils_go v1.174.0
 	golang.org/x/crypto v0.62.0
 )
 
